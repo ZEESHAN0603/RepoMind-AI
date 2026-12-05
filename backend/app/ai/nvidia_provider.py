@@ -467,6 +467,22 @@ class NvidiaProvider(BaseLLMProvider):
         content = message_obj.get("content")
 
         if not isinstance(content, str) or not content.strip():
+            logger.warning(
+                "NVIDIA chat diagnostic: top_level_keys=%s, "
+                "choice_keys=%s, message_keys=%s, "
+                "content_type=%s, reasoning_content_present=%s, "
+                "reasoning_present=%s, refusal_present=%s, "
+                "finish_reason=%s, usage=%s",
+                list(data.keys()),
+                list(first_choice.keys()),
+                list(message_obj.keys()),
+                type(content).__name__,
+                bool(message_obj.get("reasoning_content")),
+                bool(message_obj.get("reasoning")),
+                bool(message_obj.get("refusal")),
+                first_choice.get("finish_reason"),
+                data.get("usage"),
+            )
             raise InvalidResponseError(
                 "NVIDIA chat response returned empty message content.",
                 provider=self.provider_name,

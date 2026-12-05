@@ -15,15 +15,23 @@ export function getAuthHeader(): Record<string, string> {
 }
 
 let isRefreshing = false;
-let refreshSubscribers: Array<(token: string) => void> = [];
+let refreshSubscribers: Array<(token: string | null) => void> = [];
 
-function onTokenRefreshed(token: string) {
+function onTokenRefreshed(token: string | null) {
   refreshSubscribers.forEach((callback) => callback(token));
   refreshSubscribers = [];
 }
 
-function addRefreshSubscriber(callback: (token: string) => void) {
+function addRefreshSubscriber(callback: (token: string | null) => void) {
   refreshSubscribers.push(callback);
+}
+
+function notifyAuthExpired() {
+  if (typeof window !== 'undefined') {
+    window.localStorage.removeItem('repomind_access_token');
+    window.localStorage.removeItem('repomind_refresh_token');
+    window.dispatchEvent(new CustomEvent('repomind:auth-expired'));
+  }
 }
 
 export async function refreshAccessToken(): Promise<string | null> {
@@ -82,26 +90,35 @@ export async function apiFetch(
   if (response.status === 401 && typeof window !== 'undefined') {
     const refreshToken = window.localStorage.getItem('repomind_refresh_token');
     if (!refreshToken) {
+      notifyAuthExpired();
       return response;
     }
 
     if (!isRefreshing) {
       isRefreshing = true;
-      const newToken = await refreshAccessToken();
-      isRefreshing = false;
+      let newToken: string | null = null;
+      try {
+        newToken = await refreshAccessToken();
+      } finally {
+        isRefreshing = false;
+      }
 
+      onTokenRefreshed(newToken);
       if (newToken) {
-        onTokenRefreshed(newToken);
         headers.set('Authorization', `Bearer ${newToken}`);
         return fetch(url, { ...init, headers });
-      } else {
-        return response;
       }
+      notifyAuthExpired();
+      return response;
     }
 
     // Wait for in-flight refresh to complete
     return new Promise<Response>((resolve) => {
-      addRefreshSubscriber((newToken: string) => {
+      addRefreshSubscriber((newToken: string | null) => {
+        if (!newToken) {
+          resolve(response);
+          return;
+        }
         headers.set('Authorization', `Bearer ${newToken}`);
         resolve(fetch(url, { ...init, headers }));
       });
