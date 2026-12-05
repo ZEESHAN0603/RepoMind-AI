@@ -35,8 +35,7 @@ Phase 9 delivers **Repository Update Intelligence** for RepoMind—an automated 
 │ `AIChangeSummaryService`       │ Builds hallucination-resistant prompts│
 │                                │ from verified diff evidence, enforces │
 │                                │ `REDACTION_RULES` for secrets, and    │
-│                                │ calls `ProviderManager` (Ollama/      │
-│                                │ Gemini fallback).                     │
+│                                │ calls `ProviderManager` (NVIDIA NIM). │
 ├────────────────────────────────┼───────────────────────────────────────┤
 │ `UpdateService`                │ Central orchestrator coordinating     │
 │                                │ version comparison, diff extraction,  │

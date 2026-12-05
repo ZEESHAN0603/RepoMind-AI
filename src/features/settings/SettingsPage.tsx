@@ -60,13 +60,17 @@ export function SettingsPage() {
   const [mockTokenActive, setMockTokenActive] = useState(true);
 
   const testMutation = useMutation({
-    mutationFn: (provider: 'ollama' | 'gemini') =>
+    mutationFn: (provider: 'nvidia') =>
       settingsService.testProviderConnection(provider),
     onSuccess: (result) => {
       setProviderTestMsg(`${result.message} (${result.latencyMs}ms)`);
-      toast.success('Simulated provider check succeeded.');
+      if (result.ok) {
+        toast.success('NVIDIA NIM connection check succeeded.');
+      } else {
+        toast.error(result.message);
+      }
     },
-    onError: () => toast.error('Simulated provider check failed.'),
+    onError: () => toast.error('NVIDIA NIM connection check failed.'),
   });
 
   const saveMutation = useMutation({
@@ -333,102 +337,70 @@ export function SettingsPage() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
                 <Cpu className="size-4 text-primary" />
-                AI Providers (Planned Routing)
+                AI Provider (NVIDIA NIM)
               </CardTitle>
               <CardDescription>
-                Configure primary local Ollama and fallback Gemini provider behavior
+                Unified NVIDIA NIM inference for chat, code analysis, embeddings, and reranking
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="primary-provider">Primary Provider</Label>
-                  <Select
-                    value={settings.providers.primaryProvider}
-                    onValueChange={(val) =>
-                      updateProviders({ primaryProvider: val as AIProviderType })
-                    }
-                  >
-                    <SelectTrigger id="primary-provider">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="ollama">Ollama (Local)</SelectItem>
-                      <SelectItem value="gemini">Gemini API</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <Label htmlFor="fallback-provider">Fallback Provider</Label>
-                  <Select
-                    value={settings.providers.fallbackProvider}
-                    onValueChange={(val) =>
-                      updateProviders({
-                        fallbackProvider: val as AIProviderType | 'none',
-                      })
-                    }
-                  >
-                    <SelectTrigger id="fallback-provider">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="gemini">Gemini API</SelectItem>
-                      <SelectItem value="ollama">Ollama (Local)</SelectItem>
-                      <SelectItem value="none">Disabled</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="primary-provider">Active Provider</Label>
+                <Select
+                  value={settings.providers.primaryProvider}
+                  onValueChange={(val) =>
+                    updateProviders({ primaryProvider: val as AIProviderType })
+                  }
+                >
+                  <SelectTrigger id="primary-provider">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="nvidia">NVIDIA NIM API</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
 
               <div className="rounded-lg border border-border bg-background p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold">
-                    Ollama Local Endpoint
+                    NVIDIA NIM Base URL
                   </span>
-                  <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                    Mock Connected
+                  <span
+                    className={cn(
+                      'text-xs font-medium',
+                      settings.providers.nvidiaStatus === 'connected'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    )}
+                  >
+                    {settings.providers.nvidiaStatus === 'connected'
+                      ? 'Connected'
+                      : settings.providers.nvidiaStatus === 'unconfigured'
+                        ? 'Key Required (Backend)'
+                        : 'Unreachable'}
                   </span>
                 </div>
                 <Input
-                  value={settings.providers.ollamaEndpoint}
-                  onChange={(e) =>
-                    updateProviders({ ollamaEndpoint: e.target.value })
-                  }
+                  value={settings.providers.nvidiaBaseUrl}
+                  readOnly
                   className="font-mono text-xs"
                 />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => testMutation.mutate('ollama')}
-                  disabled={testMutation.isPending}
-                >
-                  Test Ollama Check (Simulated)
-                </Button>
-              </div>
-
-              <div className="rounded-lg border border-border bg-background p-3.5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold">
-                    Gemini API Fallback
-                  </span>
-                  <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                    Server-Side Key Planned
-                  </span>
-                </div>
                 <p className="text-xs text-muted-foreground">
-                  API credentials are managed strictly on the backend environment in
-                  Phase 4 (`GEMINI_API_KEY`) and are never stored in browser storage.
+                  API credentials (`NVIDIA_API_KEY`) are managed strictly in the backend
+                  environment and are never stored or exposed in the browser.
                 </p>
                 <Button
                   type="button"
                   variant="outline"
                   size="xs"
-                  onClick={() => testMutation.mutate('gemini')}
+                  onClick={() => testMutation.mutate('nvidia')}
                   disabled={testMutation.isPending}
                 >
-                  Test Gemini Adapter (Simulated)
+                  {testMutation.isPending && (
+                    <Loader2 className="mr-1.5 size-3 animate-spin" />
+                  )}
+                  Verify NVIDIA NIM Connectivity
                 </Button>
               </div>
 
@@ -445,13 +417,13 @@ export function SettingsPage() {
             <CardHeader>
               <CardTitle className="text-base">Model Configuration</CardTitle>
               <CardDescription>
-                Separate generation and embedding models for RAG indexing
+                NVIDIA NIM chat, embedding, and reranking models for repository RAG
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <Label htmlFor="gen-model">Generation Model</Label>
+                  <Label htmlFor="gen-model">Chat & Code Analysis Model</Label>
                   <Select
                     value={settings.models.generationModel}
                     onValueChange={(val) =>
@@ -462,14 +434,8 @@ export function SettingsPage() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="qwen2.5-coder:7b">
-                        qwen2.5-coder:7b
-                      </SelectItem>
-                      <SelectItem value="deepseek-coder-v2:16b">
-                        deepseek-coder-v2:16b
-                      </SelectItem>
-                      <SelectItem value="gemini-2.5-flash">
-                        gemini-2.5-flash
+                      <SelectItem value="nvidia/nemotron-3.5-super-vl-120b-a12b">
+                        nvidia/nemotron-3.5-super-vl-120b-a12b
                       </SelectItem>
                     </SelectContent>
                   </Select>
@@ -487,18 +453,34 @@ export function SettingsPage() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="nomic-embed-text">
-                        nomic-embed-text
-                      </SelectItem>
-                      <SelectItem value="mxbai-embed-large">
-                        mxbai-embed-large
-                      </SelectItem>
-                      <SelectItem value="text-embedding-004">
-                        text-embedding-004
+                      <SelectItem value="nvidia/nemotron-3.5-embed-1b">
+                        nvidia/nemotron-3.5-embed-1b
                       </SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="rerank-model">Reranking Model</Label>
+                <Select
+                  value={settings.models.rerankModel}
+                  onValueChange={(val) =>
+                    updateModels({ rerankModel: val })
+                  }
+                >
+                  <SelectTrigger id="rerank-model">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="nvidia/nemotron-3.5-rerank-1b">
+                      nvidia/nemotron-3.5-rerank-1b
+                    </SelectItem>
+                    <SelectItem value="nvidia/nemotron-3.5-rerank-8b">
+                      nvidia/nemotron-3.5-rerank-8b
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
 
               <div className="space-y-1.5">

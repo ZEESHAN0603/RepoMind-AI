@@ -12,16 +12,15 @@ const DEFAULT_SETTINGS: AppSettings = {
     avatarInitials: 'DW',
   },
   providers: {
-    primaryProvider: 'ollama',
-    fallbackProvider: 'gemini',
-    ollamaEndpoint: 'https://11434-agq6j3olyzqnjz6i3vl5zgyvj4.instabox.tech',
-    ollamaStatus: 'connected',
-    geminiConfigured: true,
-    geminiStatus: 'connected',
+    primaryProvider: 'nvidia',
+    nvidiaBaseUrl: 'https://integrate.api.nvidia.com/v1',
+    nvidiaConfigured: false,
+    nvidiaStatus: 'unconfigured',
   },
   models: {
-    generationModel: 'qwen3.5:4b',
-    embeddingModel: 'nomic-embed-text',
+    generationModel: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    embeddingModel: 'nvidia/nemotron-3.5-embed-1b',
+    rerankModel: 'nvidia/nemotron-3.5-rerank-1b',
     temperature: 0.2,
     maxContextTokens: 4096,
   },
@@ -34,36 +33,62 @@ const DEFAULT_SETTINGS: AppSettings = {
 
 export class ApiSettingsService implements SettingsService {
   async getSettings(): Promise<AppSettings> {
-    let settings = { ...DEFAULT_SETTINGS };
+    let settings: AppSettings = structuredClone(DEFAULT_SETTINGS);
 
     if (typeof window !== 'undefined') {
       try {
         const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
         if (raw) {
-          settings = { ...settings, ...JSON.parse(raw) };
+          const parsed = JSON.parse(raw);
+          settings = {
+            ...settings,
+            profile: { ...settings.profile, ...(parsed.profile || {}) },
+            providers: {
+              ...settings.providers,
+              primaryProvider: 'nvidia',
+              nvidiaBaseUrl: parsed.providers?.nvidiaBaseUrl || settings.providers.nvidiaBaseUrl,
+            },
+            models: {
+              ...settings.models,
+              ...(parsed.models || {}),
+              generationModel: settings.models.generationModel,
+              embeddingModel: settings.models.embeddingModel,
+              rerankModel: settings.models.rerankModel,
+            },
+            preferences: { ...settings.preferences, ...(parsed.preferences || {}) },
+          };
         }
       } catch {
         // Keep defaults
       }
     }
 
-    // Attempt to query live backend AI health
+    // Query live backend AI health
     try {
       const res = await apiFetch('/health/ai-providers');
       if (res.ok) {
         const data = await res.json();
-        const ollamaInfo = data.providers?.ollama;
-        const geminiInfo = data.providers?.gemini;
+        const nvidiaInfo = data.providers?.nvidia;
 
-        settings.providers.primaryProvider = data.primary_provider || 'ollama';
-        settings.providers.fallbackProvider = data.fallback_provider || 'gemini';
-
-        if (ollamaInfo) {
-          settings.providers.ollamaStatus = ollamaInfo.is_available ? 'connected' : 'unreachable';
+        settings.providers.primaryProvider = 'nvidia';
+        if (data.chat_model) {
+          settings.models.generationModel = data.chat_model;
         }
-        if (geminiInfo) {
-          settings.providers.geminiConfigured = Boolean(geminiInfo.is_available);
-          settings.providers.geminiStatus = geminiInfo.is_available ? 'connected' : 'unconfigured';
+        if (data.embedding_model) {
+          settings.models.embeddingModel = data.embedding_model;
+        }
+        if (data.rerank_model) {
+          settings.models.rerankModel = data.rerank_model;
+        }
+
+        if (nvidiaInfo) {
+          const isConfigured = nvidiaInfo.status !== 'not_configured';
+          settings.providers.nvidiaConfigured = isConfigured;
+          settings.providers.nvidiaStatus = nvidiaInfo.is_available
+            ? 'connected'
+            : isConfigured
+              ? 'unreachable'
+              : 'unconfigured';
         }
       }
     } catch {
@@ -79,7 +104,7 @@ export class ApiSettingsService implements SettingsService {
       ...current,
       ...partial,
       profile: { ...current.profile, ...partial.profile },
-      providers: { ...current.providers, ...partial.providers },
+      providers: { ...current.providers, ...partial.providers, primaryProvider: 'nvidia' },
       models: { ...current.models, ...partial.models },
       preferences: { ...current.preferences, ...partial.preferences },
     };
@@ -92,7 +117,7 @@ export class ApiSettingsService implements SettingsService {
   }
 
   async testProviderConnection(
-    provider: 'ollama' | 'gemini'
+    provider: 'nvidia'
   ): Promise<{ ok: boolean; latencyMs: number; message: string }> {
     try {
       const res = await apiFetch('/health/ai-providers');
@@ -119,8 +144,8 @@ export class ApiSettingsService implements SettingsService {
         ok: info.is_available,
         latencyMs: info.latency_ms || 0,
         message: info.is_available
-          ? `Connected to ${provider} (${info.latency_ms}ms latency). Available models: ${info.available_models?.slice(0, 3).join(', ') || 'ready'}`
-          : info.error_message || `Could not connect to ${provider} provider.`,
+          ? `Connected to NVIDIA NIM (${info.latency_ms}ms latency). Active models: ${info.available_models?.slice(0, 3).join(', ') || 'ready'}`
+          : info.error_message || 'Could not connect to NVIDIA NIM provider.',
       };
     } catch (err) {
       return {

@@ -110,14 +110,15 @@ def test_alembic_migration_chain_and_head():
             revisions[rev] = (down, f.name)
 
     # Must contain at least initial, phase 3-5, 7-10, and phase 6 migrations
-    assert len(revisions) >= 9, f"Expected at least 9 migrations, found {len(revisions)}"
+    assert len(revisions) >= 10, f"Expected at least 10 migrations, found {len(revisions)}"
     assert "e5f6a7b8c9d0" in revisions, "Phase 6 architecture migration e5f6a7b8c9d0 must exist"
+    assert "f1a2b3c4d5e6" in revisions, "NVIDIA NIM embedding migration f1a2b3c4d5e6 must exist"
 
     # Verify single root
     roots = [r for r, (d, _) in revisions.items() if d is None]
     assert len(roots) == 1, f"Expected exactly 1 root migration, found: {roots}"
 
-    # Verify linear chain to head (e5f6a7b8c9d0)
+    # Verify linear chain to head (f1a2b3c4d5e6)
     current = roots[0]
     visited = [current]
     while True:
@@ -129,6 +130,6 @@ def test_alembic_migration_chain_and_head():
         visited.append(current)
 
     assert len(visited) == len(revisions), f"Disconnected migrations detected! Visited {len(visited)} of {len(revisions)}"
-    assert current == "e5f6a7b8c9d0", f"Expected head revision to be e5f6a7b8c9d0, got {current}"
+    assert current == "f1a2b3c4d5e6", f"Expected head revision to be f1a2b3c4d5e6, got {current}"
 
 

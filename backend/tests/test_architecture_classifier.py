@@ -32,7 +32,7 @@ def test_classify_backend_layers():
     # Either is a valid classified category.
     assert cat in ("database", "authentication")
 
-    cat, group, role, conf = ArchitectureClassifier.classify_file("backend/app/ai/ollama_provider.py")
+    cat, group, role, conf = ArchitectureClassifier.classify_file("backend/app/ai/nvidia_provider.py")
     assert cat == "ai"
     assert conf == "verified"
 

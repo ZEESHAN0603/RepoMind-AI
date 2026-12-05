@@ -1,10 +1,11 @@
 """
-AI and LLM Provider Abstraction Package (Phase 5).
+AI and LLM Provider Abstraction Package (NVIDIA NIM).
 """
 
 from app.ai.base import BaseLLMProvider
 from app.ai.exceptions import (
     AIProviderError,
+    ContentSafetyRejectedError,
     ContextLengthExceededError,
     InvalidResponseError,
     ModelNotFoundError,
@@ -18,8 +19,7 @@ from app.ai.exceptions import (
     QuotaExceededError,
     RateLimitedError,
 )
-from app.ai.gemini_provider import GeminiProvider
-from app.ai.ollama_provider import OllamaProvider
+from app.ai.nvidia_provider import NvidiaProvider
 from app.ai.provider_manager import ProviderManager
 from app.ai.schemas import (
     BatchEmbeddingResult,
@@ -29,18 +29,21 @@ from app.ai.schemas import (
     HealthStatus,
     ProviderHealth,
     ProviderType,
+    RerankResult,
+    RerankResultItem,
     TokenUsage,
 )
 
 __all__ = [
     "BaseLLMProvider",
-    "OllamaProvider",
-    "GeminiProvider",
+    "NvidiaProvider",
     "ProviderManager",
     "ChatMessage",
     "GenerationResult",
     "EmbeddingResult",
     "BatchEmbeddingResult",
+    "RerankResult",
+    "RerankResultItem",
     "ProviderHealth",
     "ProviderType",
     "HealthStatus",
@@ -56,6 +59,7 @@ __all__ = [
     "ProviderServerError",
     "QuotaExceededError",
     "ContextLengthExceededError",
+    "ContentSafetyRejectedError",
     "ProviderResponseError",
     "ProviderUnavailableError",
 ]

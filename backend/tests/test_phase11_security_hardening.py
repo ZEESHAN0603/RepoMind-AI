@@ -100,7 +100,7 @@ def test_secret_redaction_comprehensive():
         "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.t-IDcSemACt8x4iTMCda8Yhe3iZaWbvV5XKSTbuAn0M"
     )
     
-    redacted = pm.sanitize_text_for_cloud(raw_prompt)
+    redacted = pm.sanitize_text(raw_prompt)
     
     assert "MySecretPassword123" not in redacted
     assert "sk-abcdef1234567890abcdef1234567890" not in redacted

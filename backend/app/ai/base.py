@@ -1,16 +1,22 @@
 from abc import ABC, abstractmethod
 from typing import List, Optional
 
-from app.ai.schemas import ChatMessage, EmbeddingResult, GenerationResult, ProviderHealth
+from app.ai.schemas import (
+    ChatMessage,
+    EmbeddingResult,
+    GenerationResult,
+    ProviderHealth,
+    RerankResult,
+)
 
 
 class BaseLLMProvider(ABC):
-    """Abstract interface defining required capabilities for any generation/embedding provider."""
+    """Abstract interface defining required capabilities for any AI generation, embedding, and reranking provider."""
 
     @property
     @abstractmethod
     def provider_name(self) -> str:
-        """Identifier for the provider (e.g. 'ollama', 'gemini')."""
+        """Identifier for the provider (e.g. 'nvidia')."""
         pass
 
     @abstractmethod
@@ -30,6 +36,7 @@ class BaseLLMProvider(ABC):
         self,
         text: str,
         model: Optional[str] = None,
+        input_type: str = "query",
     ) -> EmbeddingResult:
         """Computes dense vector embeddings for input text."""
         pass
@@ -39,13 +46,25 @@ class BaseLLMProvider(ABC):
         self,
         texts: List[str],
         model: Optional[str] = None,
+        input_type: str = "passage",
     ) -> List[EmbeddingResult]:
         """Computes dense vector embeddings for a batch of input texts."""
         pass
 
     @abstractmethod
+    async def rerank(
+        self,
+        query: str,
+        passages: List[str],
+        model: Optional[str] = None,
+        top_n: Optional[int] = None,
+    ) -> RerankResult:
+        """Reranks candidate passages against a query and returns ordered relevance scores."""
+        pass
+
+    @abstractmethod
     async def check_health(self) -> ProviderHealth:
-        """Verifies server connectivity, measures latency, and discovers available models."""
+        """Verifies API connectivity, credentials, latency, and configured model availability."""
         pass
 
     @abstractmethod

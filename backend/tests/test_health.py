@@ -44,3 +44,27 @@ async def test_correlation_id_propagation(client: AsyncClient):
     response = await client.get("/health", headers={"X-Request-ID": custom_id})
     assert response.status_code == 200
     assert response.headers["X-Request-ID"] == custom_id
+
+
+@pytest.mark.asyncio
+async def test_ai_providers_health_endpoint(client: AsyncClient, monkeypatch):
+    from app.api.v1.endpoints import health as health_endpoint
+    from app.ai.schemas import HealthStatus, ProviderHealth
+
+    async def mock_check_health():
+        return {
+            "nvidia": ProviderHealth(
+                provider="nvidia",
+                is_available=False,
+                status=HealthStatus.NOT_CONFIGURED,
+                error_message="NVIDIA_API_KEY is not configured.",
+            )
+        }
+
+    monkeypatch.setattr(health_endpoint.provider_manager, "check_health", mock_check_health)
+    response = await client.get("/api/v1/health/ai-providers")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["primary_provider"] == "nvidia"
+    assert "nvidia" in data["providers"]
+    assert data["providers"]["nvidia"]["status"] == "not_configured"

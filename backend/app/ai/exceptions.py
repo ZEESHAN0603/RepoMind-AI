@@ -37,7 +37,7 @@ class AIProviderError(Exception):
 
 
 class ProviderAuthenticationError(AIProviderError):
-    """Raised when authentication fails (HTTP 401 / 403 on InstaBox or provider API)."""
+    """Raised when authentication fails (HTTP 401 / 403 on provider API)."""
 
     def __init__(self, message: str, provider: Optional[str] = None, status_code: int = 401) -> None:
         super().__init__(
@@ -98,6 +98,14 @@ class InvalidResponseError(AIProviderError):
         )
 
 
+class ContentSafetyRejectedError(InvalidResponseError):
+    """Raised when provider rejects input payload due to content safety screening (HTTP 422)."""
+
+    def __init__(self, message: str, provider: Optional[str] = None) -> None:
+        super().__init__(message=message, provider=provider)
+        self.status_code = 422
+
+
 class RateLimitedError(AIProviderError):
     """Raised when rate limit or quota is exceeded (HTTP 429)."""
 
@@ -134,6 +142,22 @@ class ContextLengthExceededError(AIProviderError):
             category=ProviderErrorCategory.INVALID_RESPONSE,
             is_recoverable=False,
         )
+
+
+class ContentSafetyRejectedError(InvalidResponseError):
+    """Raised when the provider rejects input via content safety screening (HTTP 422)."""
+
+    def __init__(self, message: str, provider: Optional[str] = None) -> None:
+        super().__init__(message=message, provider=provider)
+        self.status_code = 422
+
+
+class ContentSafetyRejectedError(InvalidResponseError):
+    """Raised when provider content safety screening rejects an input payload (HTTP 422)."""
+
+    def __init__(self, message: str, provider: Optional[str] = None) -> None:
+        super().__init__(message=message, provider=provider)
+        self.status_code = 422
 
 
 # Backward-compatibility aliases for Milestone 5.2

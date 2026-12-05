@@ -7,8 +7,8 @@ Welcome to the comprehensive documentation suite for **RepoMind — AI-Powered R
 - [System Architecture](architecture/system-architecture.md): High-level system architecture, component topology, and data flows.
 - [Backend Architecture](architecture/backend-architecture.md): FastAPI layered architecture, domain services, and repository patterns.
 - [Database Schema](architecture/database-schema.md): Relational schema design, entity relationships, and migrations.
-- [AI & RAG Architecture](architecture/ai-rag-architecture.md): AI provider abstraction, Ollama primary inference, Gemini fallback, code chunking, and grounded vector retrieval.
-- [Deployment Architecture](architecture/deployment-architecture.md): Vercel frontend, Render backend, InstaBox Ollama server, and Supabase PostgreSQL deployment.
+- [AI & RAG Architecture](architecture/ai-rag-architecture.md): Unified NVIDIA NIM provider abstraction (`nemotron-3.5-super-vl-120b-a12b`, `nemotron-3.5-embed-1b`, `nemotron-3.5-rerank-1b`), code chunking, reranking, and grounded vector retrieval.
+- [Deployment Architecture](architecture/deployment-architecture.md): Vercel frontend, Render backend, NVIDIA NIM cloud APIs, and Supabase PostgreSQL deployment.
 
 ## Phase Documentation
 

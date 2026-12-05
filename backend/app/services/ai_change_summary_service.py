@@ -10,7 +10,7 @@ from app.core.logging import logger
 class AIChangeSummaryService:
     """
     Synthesizes evidence-grounded AI change summaries and risk assessments
-    using ProviderManager (Ollama qwen3.5:4b primary, Gemini free tier fallback).
+    using ProviderManager (NVIDIA NIM).
     """
 
     def __init__(self, provider_manager: Optional[ProviderManager] = None) -> None:
@@ -103,7 +103,7 @@ Please produce a concise GitHub Flavored Markdown report with these sections:
         impact_metrics: Dict[str, Any],
         focus: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Generates grounded markdown update summary with Ollama primary / Gemini fallback."""
+        """Generates grounded markdown update summary via NVIDIA NIM."""
         prompt = self._build_grounding_prompt(
             repository_name=repository_name,
             base_ref=base_ref,
@@ -123,12 +123,12 @@ Please produce a concise GitHub Flavored Markdown report with these sections:
             gen_res = await self.provider_manager.generate_chat(
                 messages=messages,
                 temperature=0.2,
-                max_tokens=1500,
+                max_tokens=3000,
             )
             return {
                 "ai_summary_markdown": gen_res.content,
-                "provider_used": gen_res.provider_name,
-                "model_used": gen_res.model_name,
+                "provider_used": getattr(gen_res, "provider", None) or getattr(gen_res, "provider_name", "nvidia"),
+                "model_used": getattr(gen_res, "model", None) or getattr(gen_res, "model_name", "nvidia"),
                 "generated_at": datetime.now(timezone.utc),
             }
         except Exception as e:

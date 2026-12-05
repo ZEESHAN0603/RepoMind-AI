@@ -51,8 +51,12 @@ class CodeChunk(Base, TimestampMixin):
     end_line: Mapped[int] = mapped_column(Integer, nullable=False)
     token_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     embedding_json: Mapped[str] = mapped_column(Text, nullable=False)  # JSON-encoded List[float]
-    embedding_model: Mapped[str] = mapped_column(String(100), default="nomic-embed-text", nullable=False)
-    dimension: Mapped[int] = mapped_column(Integer, default=768, nullable=False)
+    embedding_model: Mapped[str] = mapped_column(
+        String(150),
+        default="nvidia/nemotron-3.5-embed-1b",
+        nullable=False,
+    )
+    dimension: Mapped[int] = mapped_column(Integer, default=2048, nullable=False)
     metadata_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
 
     # Relationships
@@ -75,4 +79,5 @@ class CodeChunk(Base, TimestampMixin):
     __table_args__ = (
         Index("ix_code_chunks_repo_type", "repository_id", "chunk_type"),
         Index("ix_code_chunks_file_idx", "file_id", "chunk_index"),
+        Index("ix_code_chunks_repo_model_dim", "repository_id", "embedding_model", "dimension"),
     )

@@ -68,13 +68,18 @@ async def test_send_message_grounded_answer_with_citations(db_session):
     # Mock ProviderManager
     mock_pm = MagicMock(spec=ProviderManager)
     mock_pm.generate_embedding = AsyncMock(
-        return_value=EmbeddingResult(embedding=chunk_vec, provider="ollama", model="nomic-embed-text", dimension=2)
+        return_value=EmbeddingResult(
+            embedding=chunk_vec,
+            provider="nvidia",
+            model="nvidia/nemotron-3.5-embed-1b",
+            dimension=2,
+        )
     )
     mock_pm.generate_chat = AsyncMock(
         return_value=GenerationResult(
             content="FastAPI is initialized in backend/app/main.py on line 42 with title RepoMind.",
-            provider="ollama",
-            model="qwen3.5:4b",
+            provider="nvidia",
+            model="nvidia/nemotron-3.5-super-vl-120b-a12b",
             usage=TokenUsage(prompt_tokens=50, completion_tokens=25, total_tokens=75),
         )
     )
@@ -93,7 +98,7 @@ async def test_send_message_grounded_answer_with_citations(db_session):
     assert assistant_msg.role == "assistant"
     assert assistant_msg.confidence == "verified"
     assert "backend/app/main.py" in assistant_msg.content
-    assert assistant_msg.provider == "ollama"
+    assert assistant_msg.provider == "nvidia"
 
     # Verify citations strictly match chunk metadata
     citations = assistant_msg.citations
@@ -116,13 +121,18 @@ async def test_send_message_insufficient_evidence_unknown(db_session):
 
     mock_pm = MagicMock(spec=ProviderManager)
     mock_pm.generate_embedding = AsyncMock(
-        return_value=EmbeddingResult(embedding=[0.0, 0.0], provider="ollama", model="nomic-embed-text", dimension=2)
+        return_value=EmbeddingResult(
+            embedding=[0.0, 0.0],
+            provider="nvidia",
+            model="nvidia/nemotron-3.5-embed-1b",
+            dimension=2,
+        )
     )
     mock_pm.generate_chat = AsyncMock(
         return_value=GenerationResult(
             content="The repository does not contain this information. Database credentials are unknown.",
-            provider="ollama",
-            model="qwen3.5:4b",
+            provider="nvidia",
+            model="nvidia/nemotron-3.5-super-vl-120b-a12b",
         )
     )
 

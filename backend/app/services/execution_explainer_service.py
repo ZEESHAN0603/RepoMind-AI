@@ -8,7 +8,7 @@ from app.core.logging import logger
 class ExecutionExplainerService:
     """
     Generates grounded AI explanations of execution flow paths using RepoMind's
-    Ollama (qwen3.5:4b) and Gemini fallback provider infrastructure.
+    NVIDIA NIM inference infrastructure.
     """
 
     SYSTEM_PROMPT = """You are RepoMind's Execution Flow Intelligence Engine.
@@ -91,22 +91,22 @@ Output format should follow this structure:
             user_content += f"Focus specifically on answering this question: {focus_question}\n"
 
         messages = [
-            ChatMessage(role="system", content=self.SYSTEM_PROMPT),
             ChatMessage(role="user", content=user_content),
         ]
 
-        provider_used = "ollama"
+        provider_used = "nvidia"
         summary = ""
         verified_steps: List[str] = []
         uncertainties: List[str] = []
 
         try:
-            gen_res = await self.provider_manager.generate_chat_completion(
+            gen_res = await self.provider_manager.generate_chat(
                 messages=messages,
+                system_prompt=self.SYSTEM_PROMPT,
                 temperature=0.2,
-                max_tokens=1000,
+                max_tokens=2048,
             )
-            provider_used = gen_res.provider_name
+            provider_used = gen_res.provider
             full_text = gen_res.content
 
             # Parse structured sections

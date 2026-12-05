@@ -73,6 +73,22 @@ erDiagram
 - `file_id` (VARCHAR(36), FK -> repository_files.id).
 - `http_method` (GET, POST, etc.), `path`, `handler_name`, `framework`, line numbers.
 
+### `code_chunks` *(Phase 5, migrated to NVIDIA NIM in `f1a2b3c4d5e6`)*
+- `id` (VARCHAR(36), PK): UUID.
+- `repository_id` (VARCHAR(36), FK -> repositories.id ON DELETE CASCADE).
+- `file_id` (VARCHAR(36), FK -> repository_files.id ON DELETE CASCADE).
+- `symbol_id` (VARCHAR(36), FK -> code_symbols.id ON DELETE SET NULL, Nullable).
+- `chunk_index` (INTEGER), `chunk_type` (VARCHAR(30)), `content` (TEXT), `start_line` (INTEGER), `end_line` (INTEGER), `token_count` (INTEGER).
+- `embedding_json` (TEXT): JSON-encoded dense float vector (2048 dims for `nvidia/nemotron-3.5-embed-1b`).
+- `embedding_model` (VARCHAR(150), Default `nvidia/nemotron-3.5-embed-1b`).
+- `dimension` (INTEGER, Default `2048`).
+- `metadata_json` (TEXT).
+- Composite index `ix_code_chunks_repo_model_dim` on `(repository_id, embedding_model, dimension)`.
+
+### `chat_conversations` & `chat_messages` *(Phase 5)*
+- `chat_conversations`: `id`, `repository_id`, `user_id`, `title`, timestamps.
+- `chat_messages`: `id`, `conversation_id`, `role`, `content`, `confidence`, `provider` (Default `nvidia`), `model` (VARCHAR(150), Default `nvidia/nemotron-3.5-super-vl-120b-a12b`), `citations_json`, `token_count`.
+
 ### `architecture_snapshots` *(New in Phase 6)*
 - `id` (VARCHAR(36), PK).
 - `repository_id` (VARCHAR(36), FK -> repositories.id, UNIQUE).

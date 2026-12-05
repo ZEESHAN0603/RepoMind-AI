@@ -27,7 +27,7 @@ flowchart TD
 
 ```
 backend/app/
-├── ai/             # AI provider abstractions (Ollama, Gemini, Manager)
+├── ai/             # AI provider abstractions (NVIDIA NIM, ProviderManager)
 ├── analysis/       # AST & Tree-Sitter parsers, ModuleResolver
 ├── api/            # API v1 routes, dependencies, schemas
 ├── core/           # Configuration, exceptions, middleware, logging
@@ -53,9 +53,9 @@ backend/app/
    - Caps parsed file size at 2 MB to prevent memory spikes on Render.
 
 3. **`RAGService`**:
-   - Retrieves semantic chunks via vector cosine similarity.
+   - Retrieves semantic chunks via vector cosine similarity and reranks via NVIDIA NIM.
    - Injects repository context into grounded system prompts.
-   - Dispatches inference to InstaBox Ollama with automated Gemini fallback.
+   - Dispatches inference to NVIDIA NIM (`nvidia/nemotron-3.5-super-vl-120b-a12b`).
 
 4. **`ExecutionFlowService` & `ExecutionFlowGraphBuilder`**:
    - Parses function and method call expressions via AST and Tree-sitter.
@@ -65,4 +65,4 @@ backend/app/
 
 5. **`ExecutionExplainerService`**:
    - Grounds execution flows against static call traces and source code lines.
-   - Synthesizes plain-English summaries, step explanations, and explicit static analysis limitations using Ollama/Gemini.
+   - Synthesizes plain-English summaries, step explanations, and explicit static analysis limitations using NVIDIA NIM.

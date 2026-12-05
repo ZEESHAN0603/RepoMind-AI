@@ -477,13 +477,10 @@ async def test_ai_change_summary_grounding_and_redaction():
     mock_pm = AsyncMock()
     mock_res = GenerationResult(
         content="## Executive Overview\nAuthentication updated with password parameter.",
-        provider=ProviderType.OLLAMA.value,
-        model="qwen3.5:4b",
+        provider=ProviderType.NVIDIA.value,
+        model="nvidia/nemotron-3.5-super-vl-120b-a12b",
         duration_seconds=0.12,
     )
-    # Set provider_name and model_name attributes expected by AIChangeSummaryService
-    setattr(mock_res, "provider_name", "ollama")
-    setattr(mock_res, "model_name", "qwen3.5:4b")
     mock_pm.generate_chat.return_value = mock_res
 
     summary_svc = AIChangeSummaryService(provider_manager=mock_pm)
@@ -495,6 +492,6 @@ async def test_ai_change_summary_grounding_and_redaction():
         symbol_changes=[],
         impact_metrics={},
     )
-    assert res["provider_used"] == "ollama"
-    assert res["model_used"] == "qwen3.5:4b"
+    assert res["provider_used"] == "nvidia"
+    assert res["model_used"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
     assert "Authentication updated" in res["ai_summary_markdown"]

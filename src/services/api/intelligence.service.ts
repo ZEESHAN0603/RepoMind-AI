@@ -79,7 +79,7 @@ export interface SettingsService {
   getSettings(): Promise<AppSettings>;
   updateSettings(partial: Partial<AppSettings>): Promise<AppSettings>;
   testProviderConnection(
-    provider: 'ollama' | 'gemini'
+    provider: 'nvidia'
   ): Promise<{ ok: boolean; latencyMs: number; message: string }>;
 }
 

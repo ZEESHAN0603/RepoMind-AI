@@ -180,3 +180,38 @@ async def test_execution_api_security_isolation(client: AsyncClient):
         headers={"Authorization": f"Bearer {token1}"},
     )
     assert notfound_res.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_execution_explainer_uses_nvidia_provider():
+    from unittest.mock import AsyncMock, MagicMock
+    from app.ai.provider_manager import ProviderManager
+    from app.ai.schemas import GenerationResult
+    from app.services.execution_explainer_service import ExecutionExplainerService
+
+    mock_pm = MagicMock(spec=ProviderManager)
+    mock_pm.generate_chat = AsyncMock(
+        return_value=GenerationResult(
+            content=(
+                "### Summary\nAuth flow validates credentials.\n\n"
+                "### Verified Execution Path\n- Step 1: login_endpoint -> AuthService.login\n\n"
+                "### Dynamic Points & Uncertainties\n- Runtime DB check."
+            ),
+            provider="nvidia",
+            model="nvidia/nemotron-3.5-super-vl-120b-a12b",
+        )
+    )
+
+    explainer = ExecutionExplainerService(provider_manager=mock_pm)
+    res = await explainer.explain_flow(
+        repository_name="ExecRepo",
+        flow_title="Login Flow",
+        entry_point="login_endpoint",
+        steps=[{"caller": "login_endpoint", "callee": "AuthService.login", "status": "verified"}],
+        nodes=[{"filePath": "app/api/auth.py", "lineNumber": 10}],
+    )
+
+    assert res["providerUsed"] == "nvidia"
+    assert "Auth flow validates credentials." in res["summary"]
+    assert len(res["verifiedSteps"]) == 1
+    mock_pm.generate_chat.assert_called_once()
