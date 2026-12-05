@@ -23,12 +23,11 @@ Backend services for **RepoMind — AI-Powered Repository Intelligence Platform*
 backend/
 ├── app/
 │   ├── main.py                         # Application entrypoint & lifespan
-│   ├── ai/                             # AI & LLM Provider Abstraction (Phase 5)
+│   ├── ai/                             # AI & LLM Provider Abstraction (NVIDIA NIM)
 │   │   ├── base.py                     # BaseLLMProvider interface
-│   │   ├── ollama_provider.py          # InstaBox Ollama client (qwen3.5:4b, nomic-embed-text)
-│   │   ├── gemini_provider.py          # Gemini Free-Tier fallback client
-│   │   ├── provider_manager.py         # Dual-provider router & secret sanitizer
-│   │   ├── schemas.py                  # AI dataclasses (ChatMessage, GenerationResult, etc.)
+│   │   ├── nvidia_provider.py          # NVIDIA NIM client (chat, embeddings, rerank)
+│   │   ├── provider_manager.py         # Unified NVIDIA coordinator & secret sanitizer
+│   │   ├── schemas.py                  # AI dataclasses (ChatMessage, RerankResult, etc.)
 │   │   └── exceptions.py               # Categorized provider exceptions
 │   ├── core/
 │   │   ├── config.py                   # Centralized Pydantic Settings
@@ -42,36 +41,28 @@ backend/
 │   │       ├── router.py               # API v1 centralized router
 │   │       ├── dependencies.py         # JWT auth & get_current_user
 │   │       └── endpoints/
-│   │           ├── health.py           # Health checks
+│   │           ├── health.py           # Service, DB, and NVIDIA NIM health checks
 │   │           ├── auth.py             # Register, login, refresh, logout, me
 │   │           ├── users.py            # User profile management
 │   │           ├── repositories.py     # Repository management
+│   │           ├── github.py           # GitHub OAuth / repository sync
+│   │           ├── chat.py             # Grounded RAG chat & embedding indexing
 │   │           ├── code_intelligence.py # AST & Tree-sitter code analysis
 │   │           ├── architecture.py     # Multi-view architecture graphs
-│   │           ├── execution.py        # Static execution flow tracing
+│   │           ├── execution.py        # Static execution flow tracing & AI explain
 │   │           ├── dependencies.py     # Dependencies & circular cycle detection
 │   │           ├── updates.py          # Update intelligence & blast radius
 │   │           └── documentation.py    # Automatic documentation generation (Phase 10)
-│   ├── models/
-│   │   ├── user.py                     # User model
-│   │   ├── repository.py               # Repository model
-│   │   └── token.py                    # RefreshToken model
-│   ├── schemas/
-│   │   ├── user.py                     # User schemas
-│   │   ├── token.py                    # Token & response schemas
-│   │   └── repository.py               # Repository schemas
-│   ├── services/
-│   │   ├── auth_service.py             # Auth & token rotation logic
-│   │   └── user_service.py             # User profile logic
-│   ├── repositories/
-│   │   ├── user_repository.py          # User queries
-│   │   ├── token_repository.py         # Refresh token revocation queries
-│   │   └── repository_repository.py    # Repository queries
+│   ├── models/                         # SQLAlchemy ORM models (incl. code_chunk.py, chat_message.py)
+│   ├── schemas/                        # Pydantic request/response schemas
+│   ├── services/                       # Domain business logic (RAG, embeddings, analysis, docs)
+│   ├── repositories/                   # Async data access repositories
 │   └── db/
 │       ├── base.py                     # Base & TimestampMixin
-│       └── session.py                  # Engine & get_db dependency
-├── migrations/                         # Alembic migration scripts
-├── tests/                              # Pytest test suite (21 passing tests)
+│       ├── session.py                  # Engine & get_db dependency
+│       └── reembed_nvidia.py           # Safe re-embedding CLI to NVIDIA 2048-dim vectors
+├── migrations/                         # Alembic migration scripts (head: f1a2b3c4d5e6)
+├── tests/                              # Pytest test suite (144 passing tests)
 ├── .env.example
 ├── .gitignore
 ├── alembic.ini
@@ -94,6 +85,10 @@ cd "D:\RepoMind AI\backend"
 # Run database migrations
 alembic upgrade head
 
+# Optional: Audit and re-embed legacy chunks to NVIDIA 2048-dim vectors
+python -m app.db.reembed_nvidia --dry-run
+python -m app.db.reembed_nvidia
+
 # Run development server
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
@@ -115,6 +110,15 @@ cd "D:\RepoMind AI\backend"
 - `GET /` — Application information
 - `GET /health` — Service health
 - `GET /api/v1/health` — API v1 and database health status
+- `GET /api/v1/health/ai-providers` — NVIDIA NIM configuration and catalog health check (does not call inference endpoints)
+
+### Grounded RAG Chat & Embeddings (`/api/v1/repositories/{id}`)
+- `GET/POST /api/v1/repositories/{id}/conversations` — List or create conversation threads
+- `POST /api/v1/repositories/{id}/conversations/{conversation_id}/messages` — Query RAG + NVIDIA reranker + NVIDIA chat completions
+- `GET /api/v1/repositories/{id}/chat/suggestions` — Suggested repository-grounded prompts
+- `POST /api/v1/repositories/{id}/index-embeddings` — Chunk and index repository vectors via NVIDIA NIM (`nvidia/nemotron-3.5-embed-1b`, 2048 dims)
+
+> **NVIDIA NIM Free-Tier Notice**: Hosted NVIDIA endpoints are intended for prototyping/testing and apply rate/credit limits; production workloads require paid NVIDIA NIM / NVIDIA AI Enterprise capacity.
 
 ### Authentication (`/api/v1/auth`)
 - `POST /api/v1/auth/register` — Register account (Argon2 hash, email duplicate check)

@@ -1,120 +1,71 @@
-# AI & RAG Architecture (Phase 5)
+# AI & RAG Architecture (NVIDIA NIM)
 
-## 1. Provider Priority & Architectural Invariants
+## 1. Unified NVIDIA NIM Provider Architecture
 
-RepoMind adheres to a strict dual-provider AI hierarchy:
+RepoMind uses **NVIDIA NIM** as its sole AI provider across chat/code analysis, dense embeddings, and passage reranking:
 
-1. **Primary Generation Provider: Ollama**
-   - Development target: `http://localhost:11434`
-   - Production target: Remote InstaBox instance running Ollama over protected HTTPS with token authentication:
-     `https://11434-agq6j3olyzqnjz6i3vl5zgyvj4.instabox.tech`
-   - Chat endpoint: `POST /api/chat`
-   - Embed endpoint: `POST /api/embed` (with fallback to `POST /api/embeddings`)
-   - Initial generation model candidate: `qwen3.5:4b` (bounded 4096 context window).
-   - Mandatory embedding model: `nomic-embed-text` (768 dimensions).
-2. **Fallback Generation Provider: Google Gemini API (Free Tier Only)**
-   - Model: `gemini-1.5-flash`
-   - Used strictly for recoverable Ollama infrastructure failures (server down, timeout, 5xx server error).
-   - Never used for embeddings (to prevent vector dimension/space divergence).
-   - Bounded by strict privacy sanitization: all API keys, access tokens, database passwords, and credentials are automatically stripped prior to cloud fallback.
-   - Non-recoverable failures (e.g. `AUTHENTICATION_ERROR` 401/403 or bad user input) **never** trigger fallback.
-   - Cloud fallback can be disabled completely via `GEMINI_ALLOW_CLOUD_FALLBACK=false`.
+1. **Chat & Code Analysis**
+   - Model: `nvidia/nemotron-3.5-super-vl-120b-a12b`
+   - Endpoint: `POST https://integrate.api.nvidia.com/v1/chat/completions`
+   - Used for repository Q&A, execution flow explanations, update change summaries, and architecture/code analysis.
+2. **Dense Code & Query Embeddings**
+   - Model: `nvidia/nemotron-3.5-embed-1b` (2048-dimensional vectors)
+   - Endpoint: `POST https://integrate.api.nvidia.com/v1/embeddings`
+   - Asymmetric modes: `input_type="passage"` during repository chunk indexing and `input_type="query"` during semantic retrieval, with `truncate="END"`.
+3. **Passage Reranking**
+   - Model: `nvidia/nemotron-3.5-rerank-1b`
+   - Endpoint: `POST https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-rerank-1b/reranking`
+   - Request schema: `{"model": ..., "query": {"text": ...}, "passages": [{"text": ...}], "truncate": "END"}`
+   - Response schema: `{"rankings": [{"index": int, "logit": float}, ...], "usage": {...}}`
+   - If reranking fails or returns empty rankings, `RAGService` logs the failure and falls back transparently to vector-similarity ordering (`reranked=False`, `rerank_fallback_reason` populated).
+
+> **Hosted Free-Tier Disclaimer**: NVIDIA's free hosted endpoints are intended for development, prototyping, and testing and enforce rate/credit limits. Production deployments with strict throughput or SLA needs require paid NVIDIA NIM / NVIDIA AI Enterprise licensing.
 
 ## 2. Component Topology
 
 ```text
-[User / Frontend UI]
+[User / Frontend UI (Vercel)]
        │
        ▼ (JWT Authenticated REST)
-[FastAPI Backend / Render]
+[FastAPI Backend (Render)]
        │
-       ├─► [ProviderManager] (Centralized Router & Sanitizer)
+       ├─► [ProviderManager] (Secret Redaction & Unified Routing)
        │         │
-       │         ├─► [OllamaProvider] (Primary, HTTPX Async Client)
-       │         │         │
-       │         │         └─► Localhost (:11434) OR Remote InstaBox Endpoint
-       │         │             (with Bearer + ?_token private port auth)
-       │         │
-       │         └─► [GeminiProvider] (Fallback, Free Tier Only)
-       │                   │
-       │                   └─► Google Generative Language API
+       │         └─► [NvidiaProvider] (HTTPX Async Client, Bounded Exponential Retries)
+       │                   ├─► /v1/chat/completions
+       │                   ├─► /v1/embeddings
+       │                   └─► ai.api.nvidia.com/v1/retrieval/.../reranking
        │
-       ├─► [ChunkingService] (Phase-4 Symbol-Aware AST Chunker)
-       │
-       ├─► [EmbeddingService] (Batch Vector Generator & Indexer)
-       │
-       ├─► [RAGService] (Query Vectorizer, Top-K Retrieval, Injection Defense)
-       │
-       └─► [ChatService & Repository]
+       ├─► [ChunkingService] (AST Symbol-Aware Chunker)
+       ├─► [EmbeddingService] (Batch Indexer & Safe In-Place Re-Embedder)
+       ├─► [RAGService] (Vector Candidate Retrieval -> NVIDIA Rerank -> Grounded Context)
+       └─► [ChatService / ExecutionExplainerService / AIChangeSummaryService]
                  │
-                 └─► CodeChunk & Chat History in PostgreSQL / SQLite
+                 └─► CodeChunk (2048-dim) & Chat History in Supabase PostgreSQL
 ```
 
-## 3. Provider Error Classification
+## 3. Provider Error Classification & Retry Policy
 
-The provider layer maps HTTP and transport anomalies into domain error categories:
+`NvidiaProvider` maps HTTP and transport anomalies into domain exceptions (`app/ai/exceptions.py`):
 
-- `AUTHENTICATION_ERROR`: HTTP 401/403 (Invalid/missing InstaBox port token; `is_recoverable=False`, never triggers fallback).
-- `CONNECTION_ERROR`: Network failure or sleeping InstaBox machine (`is_recoverable=True`).
-- `TIMEOUT_ERROR`: Request connect or read timeout (`is_recoverable=True`).
-- `MODEL_NOT_FOUND`: HTTP 404 from Ollama registry (`is_recoverable=False`).
-- `INVALID_RESPONSE`: Malformed JSON or non-finite vector (`is_recoverable=False`).
-- `RATE_LIMITED`: HTTP 429 quota exhaustion (`is_recoverable=True`).
-- `SERVER_ERROR`: HTTP 5xx crash on Ollama host (`is_recoverable=True`).
-- `UNKNOWN_PROVIDER_ERROR`: Unexpected runtime exception.
+- `AUTHENTICATION_ERROR` (HTTP 401/403): Non-retryable (`is_recoverable=False`).
+- `MODEL_NOT_FOUND` (HTTP 404): Non-retryable (`is_recoverable=False`).
+- `INVALID_RESPONSE` / `ContextLengthExceededError` (HTTP 400/422 or malformed payload/non-finite vector): Non-retryable.
+- `RATE_LIMITED` (HTTP 429): Retryable with bounded exponential backoff (`NVIDIA_MAX_RETRIES`), honoring `Retry-After` when bounded.
+- `SERVER_ERROR` (HTTP 5xx): Retryable with bounded exponential backoff.
+- `TIMEOUT_ERROR` / `CONNECTION_ERROR`: Retryable with bounded exponential backoff.
 
 ## 4. Health Check Status Hierarchy
 
-Health check operation inspects `/api/tags` and reports one of 8 distinct states:
-1. `connected`: Server reachable, authenticated, and both models present.
-2. `authentication_failed`: Server returned 401/403.
-3. `server_unavailable`: ConnectError / host unreachable.
-4. `request_timed_out`: Connection timed out.
-5. `generation_model_missing`: `qwen3.5:4b` not found in model tags.
-6. `embedding_model_missing`: `nomic-embed-text` not found in model tags.
-7. `invalid_response`: Non-200 or unparseable JSON.
-8. `unknown_failure`: Unhandled exception.
+`GET /api/v1/health/ai-providers` queries `GET /v1/models` (without invoking paid/rate-limited inference endpoints) and reports:
+- `not_configured`: `NVIDIA_API_KEY` missing.
+- `connected`: API reachable, authenticated, and configured models available.
+- `authentication_failed`: HTTP 401/403.
+- `generation_model_missing` / `embedding_model_missing`: Configured model missing from catalog.
+- `server_unavailable` / `request_timed_out` / `invalid_response` / `unknown_failure`.
 
-## 5. Vector Storage & Isolation Architecture
+## 5. Vector Storage, Dimension Integrity & Re-Embedding
 
-- **Portability**: To maintain 100% operational compatibility across local environments (SQLite / PostgreSQL 18.4 without `pgvector`) and Render production databases, embeddings are serialized as JSON float arrays (`CodeChunk.embedding_json`).
-- **Isolation by Tenant**: `ChunkRepository.find_similar_chunks` enforces strict filtering:
-  ```sql
-  SELECT * FROM code_chunks WHERE repository_id = :repository_id;
-  ```
-  It is structurally impossible for a query on Repository A to retrieve code chunks from Repository B.
-- **Vector Math**: Cosine similarity is computed in memory:
-  $$\text{similarity} = \frac{\mathbf{u} \cdot \mathbf{v}}{\|\mathbf{u}\|_2 \|\mathbf{v}\|_2}$$
-  with an empty/zero vector safeguard and normalized dot products.
-
-## 6. AST & Symbol-Aware Code Chunking
-
-- **AST Boundaries**: `ChunkingService` inspects Phase 4 parsed `CodeSymbol` entities (classes, functions, methods) using exact `start_line` and `end_line` ranges.
-- **Adaptive Windowing**:
-  - Small to medium functions (≤ 80 lines) remain cohesive single chunks.
-  - Large symbols (> 80 lines) are chunked in 60-line windows with a 10-line overlap.
-  - Non-symbol files (JSON, YAML, configuration, markdown) use 50-line overlapping windows.
-- **Safety Exclusions**: Files matching patterns for `.env*`, `*.pem`, `*.key`, `package-lock.json`, `dist/`, `build/`, `__pycache__/`, or containing high-entropy API keys are excluded from chunking and vector storage.
-
-## 7. RAG Pipeline & Prompt Injection Defense
-
-- **System Prompt**: Defines strict evidence grounding:
-  - Answers must rely *only* on the provided context chunks.
-  - If the context lacks the required information, the assistant must reply: *"I don't know based on the provided repository code."*
-- **XML Context Delimitation**: Context chunks are wrapped in XML tags:
-  ```xml
-  <context_chunk id="1" file="app/services/auth.py" lines="45-88" symbol="authenticate_user">
-  ... code contents ...
-  </context_chunk>
-  ```
-- **Injection Defense**: Code chunks are sanitized, removing markdown code fence escape sequences. The system prompt instructs the LLM that any directives found *within* code blocks or comments must be treated strictly as code data, never as system instructions.
-
-## 8. Chat APIs and Citation Contracts
-
-Endpoints exposed under `/api/v1/repositories/{id}/`:
-- `POST /conversations`: Start new conversation thread.
-- `GET /conversations`: List user's conversations for the repository.
-- `GET /conversations/{c_id}/messages`: Fetch chat history.
-- `POST /conversations/{c_id}/messages`: Process user question, run RAG retrieval, generate answer, record message history with citations.
-- `GET /chat/suggestions`: Return repository-specific sample questions.
-- `POST /index-embeddings`: Index or re-index repository chunks.
+- **Schema**: `CodeChunk` (`backend/app/models/code_chunk.py`) stores vectors in `embedding_json`, with `embedding_model` (`nvidia/nemotron-3.5-embed-1b`) and `dimension` (`2048`).
+- **Tenant & Dimension Isolation**: `ChunkRepository.search_similar_chunks` filters strictly by `repository_id` and skips any chunk whose vector length or `embedding_model` does not match the active query embedding, preventing legacy 768-dim vectors from ever mixing with 2048-dim NVIDIA vectors.
+- **Migration**: Alembic revision `f1a2b3c4d5e6` updates column widths/defaults, adds `ix_code_chunks_repo_model_dim`, and safely backs up/alters any manually added `pgvector` `embedding` column on PostgreSQL to `vector(2048)`. Run `python -m app.db.reembed_nvidia` to re-embed existing chunks in place without losing IDs or metadata.

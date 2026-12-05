@@ -1,4 +1,4 @@
-export type AIProviderType = 'ollama' | 'gemini';
+export type AIProviderType = 'nvidia';
 export type ProviderStatus = 'connected' | 'unreachable' | 'unconfigured';
 
 export interface UserProfile {
@@ -10,16 +10,15 @@ export interface UserProfile {
 
 export interface AIProviderSettings {
   primaryProvider: AIProviderType;
-  fallbackProvider: AIProviderType | 'none';
-  ollamaEndpoint: string;
-  ollamaStatus: ProviderStatus;
-  geminiConfigured: boolean;
-  geminiStatus: ProviderStatus;
+  nvidiaBaseUrl: string;
+  nvidiaConfigured: boolean;
+  nvidiaStatus: ProviderStatus;
 }
 
 export interface ModelConfig {
   generationModel: string;
   embeddingModel: string;
+  rerankModel: string;
   temperature: number;
   maxContextTokens: number;
 }

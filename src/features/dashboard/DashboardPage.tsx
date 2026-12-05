@@ -455,30 +455,27 @@ export function DashboardPage() {
               <div className="flex items-center justify-between rounded-md border border-border px-3 py-2">
                 <div>
                   <p className="font-medium text-foreground">
-                    Primary: {settings.providers.primaryProvider.toUpperCase()}
+                    Provider: {settings.providers.primaryProvider.toUpperCase()} NIM
                   </p>
                   <p className="font-mono text-muted-foreground">
                     {settings.models.generationModel}
                   </p>
                 </div>
-                <span className={`font-medium ${settings.providers.ollamaStatus === 'connected' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
-                  {settings.providers.ollamaStatus === 'connected' ? 'Ready' : 'Offline'}
+                <span className={`font-medium ${settings.providers.nvidiaStatus === 'connected' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}`}>
+                  {settings.providers.nvidiaStatus === 'connected' ? 'Ready' : settings.providers.nvidiaStatus === 'unconfigured' ? 'Unconfigured' : 'Offline'}
                 </span>
               </div>
 
               <div className="flex items-center justify-between rounded-md border border-border px-3 py-2">
                 <div>
                   <p className="font-medium text-foreground">
-                    Fallback:{' '}
-                    {settings.providers.fallbackProvider === 'none'
-                      ? 'Disabled'
-                      : settings.providers.fallbackProvider.toUpperCase()}
+                    Embeddings & Rerank
                   </p>
                   <p className="font-mono text-muted-foreground">
                     {settings.models.embeddingModel}
                   </p>
                 </div>
-                <span className="text-muted-foreground">Standby</span>
+                <span className="text-muted-foreground">Active</span>
               </div>
 
               <Button asChild variant="outline" size="sm" className="w-full">

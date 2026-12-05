@@ -126,7 +126,7 @@ async def delete_conversation(
     response_model=ChatMessageResponse,
     status_code=status.HTTP_200_OK,
     summary="Send message / ask question",
-    description="Processes a question through the RAG pipeline, queries Ollama (with Gemini fallback), and returns an evidence-grounded answer with citations.",
+    description="Processes a question through the RAG + NVIDIA reranking pipeline, queries NVIDIA NIM, and returns an evidence-grounded answer with citations.",
 )
 @limiter.limit("30/minute")
 async def send_message(
@@ -166,7 +166,7 @@ async def get_chat_suggestions(
     "/{repository_id}/index-embeddings",
     status_code=status.HTTP_200_OK,
     summary="Trigger vector embedding indexing",
-    description="Runs code chunking and dense vector embedding generation across all repository files using Ollama.",
+    description="Runs code chunking and dense vector embedding generation across all repository files using NVIDIA NIM.",
 )
 async def index_embeddings(
     repository_id: str,

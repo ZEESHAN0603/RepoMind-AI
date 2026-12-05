@@ -158,7 +158,7 @@ async def trace_execution_path(
     response_model=ExecutionExplainResponse,
     status_code=status.HTTP_200_OK,
     summary="Generate AI explanation for execution flow",
-    description="Synthesizes grounded explanation of execution flow using Ollama or Gemini fallback.",
+    description="Synthesizes grounded explanation of execution flow using NVIDIA NIM.",
 )
 async def explain_execution_flow(
     repository_id: str,

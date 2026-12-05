@@ -940,7 +940,7 @@ export const mockExecutionService: ExecutionService = {
         'Dynamic dispatch or middleware hooks between router and controller were not statically resolvable.',
         'Runtime environment variables and database connection state are verified at runtime only.',
       ],
-      providerUsed: 'ollama (mock fallback)',
+      providerUsed: 'nvidia (mock fallback)',
     };
   },
 

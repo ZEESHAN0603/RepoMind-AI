@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 from fastapi import APIRouter, Response, status
 from pydantic import BaseModel
 
@@ -22,6 +22,9 @@ class ProviderStatusItem(BaseModel):
     provider: str
     status: str
     is_available: bool
+    has_generation_model: bool = False
+    has_embedding_model: bool = False
+    has_rerank_model: bool = False
     latency_ms: float
     error_message: Optional[str] = None
     available_models: List[str] = []
@@ -29,7 +32,9 @@ class ProviderStatusItem(BaseModel):
 
 class AIProvidersHealthResponse(BaseModel):
     primary_provider: str
-    fallback_provider: str
+    chat_model: str
+    embedding_model: str
+    rerank_model: str
     providers: Dict[str, ProviderStatusItem]
 
 
@@ -56,15 +61,18 @@ async def api_v1_health(response: Response) -> HealthCheckResponse:
     "/health/ai-providers",
     response_model=AIProvidersHealthResponse,
     summary="AI Providers Health Check",
-    description="Inspect connectivity, latency, and model availability for primary (Ollama) and fallback (Gemini) providers without exposing credentials.",
+    description="Inspect NVIDIA NIM configuration, connectivity, latency, and model catalog availability without calling inference endpoints or exposing credentials.",
 )
 async def ai_providers_health() -> AIProvidersHealthResponse:
     health_dict = await provider_manager.check_health()
     items = {
         name: ProviderStatusItem(
             provider=h.provider,
-            status=getattr(h, "status", "connected"),
+            status=h.status.value if hasattr(h.status, "value") else str(h.status),
             is_available=h.is_available,
+            has_generation_model=h.has_generation_model,
+            has_embedding_model=h.has_embedding_model,
+            has_rerank_model=h.has_rerank_model,
             latency_ms=h.latency_ms,
             error_message=h.error_message,
             available_models=h.available_models,
@@ -72,7 +80,9 @@ async def ai_providers_health() -> AIProvidersHealthResponse:
         for name, h in health_dict.items()
     }
     return AIProvidersHealthResponse(
-        primary_provider=settings.AI_PRIMARY_PROVIDER,
-        fallback_provider=settings.AI_FALLBACK_PROVIDER,
+        primary_provider="nvidia",
+        chat_model=settings.NVIDIA_CHAT_MODEL,
+        embedding_model=settings.NVIDIA_EMBEDDING_MODEL,
+        rerank_model=settings.NVIDIA_RERANK_MODEL,
         providers=items,
     )

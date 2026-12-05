@@ -19,19 +19,12 @@ export const mockSettingsService: SettingsService = {
     return structuredClone(useSettingsStore.getState().settings);
   },
 
-  async testProviderConnection(provider: 'ollama' | 'gemini') {
+  async testProviderConnection(_provider: 'nvidia') {
     await simulateNetworkDelay(450);
-    if (provider === 'ollama') {
-      return {
-        ok: true,
-        latencyMs: 38,
-        message: 'Sample check: Local Ollama endpoint responded (Phase 1 mock check).',
-      };
-    }
     return {
       ok: true,
-      latencyMs: 112,
-      message: 'Sample check: Gemini fallback adapter is ready (Phase 1 mock check).',
+      latencyMs: 42,
+      message: 'Sample check: NVIDIA NIM API gateway responded (mock check).',
     };
   },
 };

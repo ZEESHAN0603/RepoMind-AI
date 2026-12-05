@@ -15,15 +15,11 @@ flowchart LR
         IngestionService["Ingestion & Security\n(Zip slip protection, Git indexer)"]
         ParserRegistry["AST & Tree-Sitter Parsers\n(Python, TS, JS, Go, Rust)"]
         ArchEngine["Architecture Intelligence\n(Module resolver, Layer classifier, Layout)"]
-        RAGService["RAG & Embeddings\n(Chunking, Cosine Similarity)"]
+        RAGService["RAG & Embeddings\n(Chunking, Vector Search, Reranking)"]
     end
 
-    subgraph PrimaryAI ["Primary Inference (InstaBox)"]
-        OllamaServer["Ollama Server\n(qwen3.5:4b + nomic-embed-text)"]
-    end
-
-    subgraph FallbackAI ["Fallback Inference (Google Cloud)"]
-        GeminiAPI["Gemini API Free Tier\n(gemini-2.5-flash / gemini-1.5-flash)"]
+    subgraph AIProvider ["NVIDIA NIM APIs"]
+        NvidiaAPI["NVIDIA NIM\n(Nemotron 3.5 Chat, Embed 1B, Rerank 1B)"]
     end
 
     subgraph Storage ["Persistent Data Layer"]
@@ -36,8 +32,7 @@ flowchart LR
     FastAPIApp --> ParserRegistry
     FastAPIApp --> ArchEngine
     FastAPIApp --> RAGService
-    RAGService -->|Primary| OllamaServer
-    RAGService -.->|Fallback| GeminiAPI
+    RAGService -->|Chat, Embed & Rerank| NvidiaAPI
     FastAPIApp <--> PostgresDB
     IngestionService <--> LocalWS
     ParserRegistry <--> LocalWS

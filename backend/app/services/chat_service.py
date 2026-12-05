@@ -120,9 +120,9 @@ class ChatService:
         """
         Processes a user question:
         1. Persists user prompt turn.
-        2. Retrieves relevant repository chunks.
-        3. Formulates prompt with strict evidence grounding rules.
-        4. Queries Ollama (with Gemini fallback if enabled).
+        2. Retrieves and reranks relevant repository chunks.
+        3. Formulates prompt with strict evidence grounding rules and recent history.
+        4. Queries NVIDIA NIM chat completions.
         5. Builds verified citations from retrieved chunk metadata.
         6. Persists and returns grounded assistant response.
         """
@@ -131,6 +131,7 @@ class ChatService:
 
         # Ensure conversation exists and is owned by user
         conv = await chat_repo.get_conversation(conversation_id)
+        prior_messages: List[ChatMessage] = []
         if not conv:
             conv = ChatConversation(
                 id=conversation_id,
@@ -141,6 +142,8 @@ class ChatService:
             conv = await chat_repo.create_conversation(conv)
         elif conv.user_id != user_id:
             raise ForbiddenException("You do not have access to this conversation")
+        else:
+            prior_messages = list(conv.messages or [])[-6:]
 
         # 1. Save user prompt message
         user_msg = ChatMessage(
@@ -160,7 +163,7 @@ class ChatService:
             repository_id=repository_id,
             user_id=user_id,
             query=prompt,
-            top_k=6,
+            top_k=settings.NVIDIA_RERANK_TOP_N,
             min_similarity=0.25,
         )
 
@@ -177,7 +180,7 @@ class ChatService:
             for c in retrieval.chunks
         ]
 
-        # 3. Assemble Grounded Prompt
+        # 3. Assemble Grounded Prompt (preserving recent conversation turns)
         system_instruction = (
             "You are RepoMind's expert software architecture and code intelligence assistant.\n"
             "Analyze the user's question using ONLY the provided repository evidence below.\n"
@@ -189,7 +192,12 @@ class ChatService:
             "5. Cite relevant file paths when discussing implementation details."
         )
 
-        llm_messages: List[AIChatMessage] = [
+        llm_messages: List[AIChatMessage] = []
+        for hist in prior_messages:
+            if hist.role in ("user", "assistant") and hist.content:
+                llm_messages.append(AIChatMessage(role=hist.role, content=hist.content))
+
+        llm_messages.append(
             AIChatMessage(
                 role="user",
                 content=(
@@ -199,9 +207,9 @@ class ChatService:
                     f"{prompt}"
                 ),
             )
-        ]
+        )
 
-        # 4. Generate answer via ProviderManager (Ollama primary, Gemini fallback)
+        # 4. Generate answer via NVIDIA NIM
         gen_result: GenerationResult = await self.provider_manager.generate_chat(
             messages=llm_messages,
             system_prompt=system_instruction,

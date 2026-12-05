@@ -10,7 +10,7 @@ The Execution Flow Tracing engine delivers:
 - **Automated Entry-Point Detection**: Discovers verified application startup files, API route handlers, CLI commands, background jobs, and frontend UI event handlers.
 - **Bounded Traversal Call Graphs**: Generates directed call graphs with caller/callee navigation, depth limits (`max_depth = 5`), node caps (`max_nodes = 50`), and cycle detection to safeguard memory on constrained deployments (Render).
 - **Interactive Execution Flow Workspace**: React Flow (`@xyflow/react`) visualization with dual graph and step-by-step views, caller/callee collapse/expand, and jump-to-source in Project Explorer.
-- **AI-Grounded Flow Explanations**: Context-grounded execution summaries powered by primary Ollama (`qwen3.5:4b`) on InstaBox with Gemini Free Tier fallback, providing step explanations and explicit uncertainty disclosures with zero paid API overhead.
+- **AI-Grounded Flow Explanations**: Context-grounded execution summaries powered by NVIDIA NIM (`nvidia/nemotron-3.5-super-vl-120b-a12b`), providing step explanations and explicit uncertainty disclosures.
 
 ---
 
@@ -53,7 +53,7 @@ Discovers execution roots across frameworks:
 - Bounded traversal with depth and node limit safety guards.
 
 ### 2.6 AI-Grounded Execution Explainer (`app.services.execution_explainer_service.ExecutionExplainerService`)
-- Uses `ProviderManager` (Ollama `qwen3.5:4b` primary, Gemini Free Tier fallback).
+- Uses `ProviderManager` (NVIDIA NIM `nvidia/nemotron-3.5-super-vl-120b-a12b`).
 - Grounded prompt providing strictly verified static call traces and source code snippets.
 - Structured XML synthesis parsed into:
   - Overall flow summary.

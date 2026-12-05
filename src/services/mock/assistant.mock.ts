@@ -122,7 +122,7 @@ function buildMockAssistantReply(prompt: string): Omit<AssistantMessage, 'id' | 
   return {
     confidence: 'inferred',
     isSampleOutput: true,
-    content: `Sample Phase 1 response for "${prompt}": Based on the indexed sample modules, this behavior spans \`src/routes/proxy.router.ts\` and \`src/middleware/auth.middleware.ts\`. In Phase 4, this assistant will stream grounded answers from your local Ollama model or Gemini fallback using repository embeddings.`,
+    content: `Sample Phase 1 response for "${prompt}": Based on the indexed sample modules, this behavior spans \`src/routes/proxy.router.ts\` and \`src/middleware/auth.middleware.ts\`. In production, this assistant returns grounded answers from NVIDIA NIM using repository embeddings and reranking.`,
     citations: [
       { filePath: 'src/server.ts', startLine: 5, endLine: 12 },
       { filePath: 'src/routes/proxy.router.ts', startLine: 12, endLine: 25 },
@@ -148,7 +148,7 @@ export const mockAssistantService: AssistantService = {
 
     if (prompt.trim().toLowerCase() === 'simulate error') {
       throw new Error(
-        'Sample error state: Primary Ollama provider timed out and fallback is disabled in this test.'
+        'Sample error state: NVIDIA NIM provider timed out in this test.'
       );
     }
 

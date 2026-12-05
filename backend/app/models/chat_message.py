@@ -30,8 +30,12 @@ class ChatMessage(Base, TimestampMixin):
     role: Mapped[str] = mapped_column(String(20), nullable=False)  # "user" | "assistant"
     content: Mapped[str] = mapped_column(Text, nullable=False)
     confidence: Mapped[str] = mapped_column(String(20), default="verified", nullable=False)  # "verified", "inferred", "unknown"
-    provider: Mapped[str] = mapped_column(String(50), default="ollama", nullable=False)
-    model: Mapped[str] = mapped_column(String(100), default="qwen3.5:4b", nullable=False)
+    provider: Mapped[str] = mapped_column(String(50), default="nvidia", nullable=False)
+    model: Mapped[str] = mapped_column(
+        String(150),
+        default="nvidia/nemotron-3.5-super-vl-120b-a12b",
+        nullable=False,
+    )
     citations_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)  # JSON list of CodeCitation
     token_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 

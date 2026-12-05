@@ -61,6 +61,12 @@ async def run_async_migrations() -> None:
     }
 
     database_url = settings.effective_database_url
+    if "[YOUR-PROJECT-REF]" in database_url or "[YOUR-PASSWORD]" in database_url:
+        raise RuntimeError(
+            "DATABASE_URL in backend/.env still contains placeholder values "
+            "([YOUR-PROJECT-REF] or [YOUR-PASSWORD]). Set your real Supabase "
+            "PostgreSQL connection string before running Alembic migrations."
+        )
 
     if database_url.startswith("postgresql+asyncpg://"):
         engine_kwargs["connect_args"] = {
@@ -80,11 +86,6 @@ async def run_async_migrations() -> None:
             await connection.run_sync(do_run_migrations)
     finally:
         await connectable.dispose()
-
-    async with connectable.connect() as connection:
-        await connection.run_sync(do_run_migrations)
-
-    await connectable.dispose()
 
 
 def run_migrations_online() -> None:

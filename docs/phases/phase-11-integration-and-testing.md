@@ -3,7 +3,7 @@
 ## Status: Completed (Milestones 11.1 – 11.9)
 
 ### Scope & Invariants
-- **Architecture Integrity**: React on Vercel, FastAPI on Render, Supabase PostgreSQL, InstaBox Ollama primary (`qwen3.5:4b` and `nomic-embed-text`), Gemini free tier fallback.
+- **Architecture Integrity**: React on Vercel, FastAPI on Render, Supabase PostgreSQL, unified NVIDIA NIM (`nvidia/nemotron-3.5-super-vl-120b-a12b`, `nvidia/nemotron-3.5-embed-1b`, `nvidia/nemotron-3.5-rerank-1b`).
 - **Strict Tenant Isolation**: All endpoints, queries, and vector searches strictly filter by repository and authenticated user.
 - **Git Safety**: Preservation of all existing working branches and uncommitted changes; no destructive operations or regressions.
 - **Zero Hallucination Grounding**: RAG answers rely on verified source chunks and explicitly report uncertainty when evidence is missing.

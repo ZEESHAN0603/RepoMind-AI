@@ -2,58 +2,48 @@
 
 ## 1. Global Infrastructure Topology
 
-RepoMind distributes its workloads across specialized environments to maintain low latency, data isolation, and cost control:
-
 ```text
 ┌─────────────────────────┐
 │     Vercel (Frontend)   │
 │  React 19 + Vite + SPA  │
+│  repomind-ai-beta...    │
 └────────────┬────────────┘
              │ HTTPS (JWT Auth)
              ▼
 ┌─────────────────────────┐
 │   Render (FastAPI API)  │
 │ Python 3.11 + SQLAlchemy│
+│ repomind-ai-9o64...     │
 └──────┬────────────┬─────┘
        │            │
-       │ (HTTPS)    │ (HTTPS + Token Auth)
+       │ (HTTPS)    │ (HTTPS + Bearer NVIDIA_API_KEY)
        ▼            ▼
-┌──────────────┐  ┌──────────────────────────────────────────────────┐
-│   Supabase   │  │   InstaBox (Ollama Dedicated Model Server)       │
-│  PostgreSQL  │  │   https://11434-agq6j3olyzqnjz6i3vl5zgyvj4...    │
-└──────────────┘  │   - qwen3.5:4b (Chat Inference)                  │
-                  │   - nomic-embed-text (Embeddings)                │
-                  │   - Private Port Auth: Authorization: Bearer     │
-                  └──────────────────────────────────────────────────┘
-                            │ (Recoverable Failover)
-                            ▼
-                  ┌───────────────────────────────────┐
-                  │ Google Gemini API (Free Tier Only)│
-                  │ - gemini-1.5-flash Fallback       │
-                  └───────────────────────────────────┘
+┌──────────────┐  ┌───────────────────────────────────────────────┐
+│   Supabase   │  │              NVIDIA NIM Cloud APIs            │
+│  PostgreSQL  │  │  - integrate.api.nvidia.com/v1 (Chat/Embed)   │
+└──────────────┘  │  - ai.api.nvidia.com/v1/retrieval/.../reranking│
+                  └───────────────────────────────────────────────┘
 ```
 
 ## 2. Component Hosting Breakdown
 
 | Component | Target Platform | Environment / Specifications | Communication Security |
 | :--- | :--- | :--- | :--- |
-| **Frontend UI** | Vercel | Node 20 / Edge CDN, Static SPA | TLS 1.3, zero server secrets exposed |
-| **Backend API** | Render | Web Service (Python 3.11, Uvicorn) | TLS 1.3, holds all JWT & AI secrets |
-| **Primary AI Server** | InstaBox | Cloud Linux VM (4 vCPU, 8 GB RAM) | HTTPS over port 11434 with private port token |
-| **Fallback AI** | Google Cloud | Gemini Free Tier REST API | HTTPS with backend `GEMINI_API_KEY` |
-| **Relational Database** | Supabase | Managed PostgreSQL 15+ (Direct / Session Mode on 5432) | TLS 1.3, SSL connection pooling, statement caching disabled on transaction pooler |
+| **Frontend UI** | Vercel | Vite React SPA (`https://repomind-ai-beta.vercel.app`) | TLS 1.3, zero AI secrets exposed |
+| **Backend API** | Render | Web Service (`https://repomind-ai-9o64.onrender.com`, Python 3.11, Uvicorn) | TLS 1.3, holds `JWT_SECRET` and `NVIDIA_API_KEY` |
+| **AI Provider** | NVIDIA NIM | Hosted APIs (`nvidia/nemotron-3.5-super-vl-120b-a12b`, `nvidia/nemotron-3.5-embed-1b`, `nvidia/nemotron-3.5-rerank-1b`) | HTTPS with backend-only `Authorization: Bearer <NVIDIA_API_KEY>` |
+| **Relational Database** | Supabase | Managed PostgreSQL 15+ (Direct/Session 5432 or Pooler 6543) | TLS 1.3, SSL pooling, statement cache disabled on `:6543` |
 
-## 3. InstaBox Private Port Configuration
+## 3. Render Environment Variables
 
-InstaBox secures exposed VM ports using a private port gateway:
+Configure the following in Render (`render.yaml` + dashboard secrets):
+- `NVIDIA_API_KEY` (secret, `sync: false`)
+- `NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1`
+- `NVIDIA_CHAT_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b`
+- `NVIDIA_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b`
+- `NVIDIA_RERANK_MODEL=nvidia/nemotron-3.5-rerank-1b`
+- `NVIDIA_EMBEDDING_DIMENSION=2048`
+- `NVIDIA_RERANK_ENABLED=true`
+- `ALLOWED_ORIGINS=["https://repomind-ai-beta.vercel.app","https://repomind.vercel.app","http://localhost:5173","http://localhost:3000"]`
 
-- **Host Base URL**: `https://11434-agq6j3olyzqnjz6i3vl5zgyvj4.instabox.tech`
-- **Authentication**: Private port token (prefixed with `ibp_`)
-- **Protocol Contract**:
-  - Sent programmatically via `Authorization: Bearer <OLLAMA_ACCESS_TOKEN>` header.
-  - Also supported via URL query parameter `?_token=<OLLAMA_ACCESS_TOKEN>`.
-  - Unauthorized requests receive HTTP 401 or HTTP 403 and **will not wake up a paused machine**.
-- **Cold-Start Handling**:
-  - The InstaBox free-tier machine may enter an idle pause.
-  - Backend uses a 10s connection timeout and 60s read timeout.
-  - When paused, connection requests may block until the machine resumes; if uncontactable, backend classifies it as `CONNECTION_ERROR` and initiates sanitized fallback to Gemini if enabled.
+> **Production Considerations**: Hosted free-tier NVIDIA NIM endpoints are rate-limited and intended for development, prototyping, and testing. Provision paid NVIDIA AI Enterprise / dedicated NIM endpoints for production SLAs.
