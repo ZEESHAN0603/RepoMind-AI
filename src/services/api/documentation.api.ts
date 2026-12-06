@@ -15,40 +15,34 @@ export class ApiDocumentationService implements DocumentationService {
       return [];
     }
 
-    // Fetch full content for documents
-    const fullDocs: DocumentationDocument[] = [];
-    for (const item of data.items) {
-      try {
-        const detail = await this.getDocument(repositoryId, item.doc_type);
-        fullDocs.push(detail);
-      } catch {
-        fullDocs.push({
-          id: item.id,
-          repositoryId: item.repository_id,
-          type: item.doc_type,
-          title: item.title,
-          description: item.description,
-          content: `# ${item.title}\n\nContent is being generated.`,
-          status: item.status || 'draft',
-          confidence: (item.confidence as any) || 'verified',
-          versionNumber: item.version_number || 1,
-          lastUpdated: item.last_generated_at,
-          approvedAt: item.approved_at,
-          approvedBy: item.approved_by,
-        });
-      }
-    }
+    // Fetch full content for documents in parallel
+    const results = await Promise.all(
+      data.items.map(async (item: any) => {
+        try {
+          return await this.getDocument(repositoryId, item.doc_type);
+        } catch {
+          return {
+            id: item.id,
+            repositoryId: item.repository_id,
+            type: item.doc_type,
+            title: item.title,
+            description: item.description,
+            content: `# ${item.title}\n\nUnable to load full document content. Click **Regenerate Section** to refresh.`,
+            status: item.status || 'draft',
+            confidence: (item.confidence as any) || 'unknown',
+            versionNumber: item.version_number || 1,
+            lastUpdated: item.last_generated_at,
+            approvedAt: item.approved_at,
+            approvedBy: item.approved_by,
+          } as DocumentationDocument;
+        }
+      })
+    );
 
-    return fullDocs;
+    return results;
   }
 
-  async getDocument(repositoryId: string, docType: string): Promise<DocumentationDocument> {
-    const res = await apiFetch(`/repositories/${repositoryId}/documentation/${docType}`);
-    if (!res.ok) {
-      throw new Error(`Failed to load document '${docType}': ${res.statusText}`);
-    }
-
-    const d = await res.json();
+  private mapDocument(d: any): DocumentationDocument {
     return {
       id: d.id,
       repositoryId: d.repository_id,
@@ -76,6 +70,16 @@ export class ApiDocumentationService implements DocumentationService {
     };
   }
 
+  async getDocument(repositoryId: string, docType: string): Promise<DocumentationDocument> {
+    const res = await apiFetch(`/repositories/${repositoryId}/documentation/${docType}`);
+    if (!res.ok) {
+      throw new Error(`Failed to load document '${docType}': ${res.statusText}`);
+    }
+
+    const d = await res.json();
+    return this.mapDocument(d);
+  }
+
   async saveDocument(
     repositoryId: string,
     type: DocSectionType | string,
@@ -91,26 +95,16 @@ export class ApiDocumentationService implements DocumentationService {
     });
 
     if (!res.ok) {
-      throw new Error(`Failed to save document: ${res.statusText}`);
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          `Failed to save document: ${res.statusText}`
+      );
     }
 
     const d = await res.json();
-    return {
-      id: d.id,
-      repositoryId: d.repository_id,
-      type: d.doc_type,
-      title: d.title,
-      description: d.description,
-      content: d.content,
-      status: d.status,
-      confidence: d.confidence,
-      versionNumber: d.version_number,
-      lastUpdated: d.last_generated_at,
-      approvedAt: d.approved_at,
-      approvedBy: d.approved_by,
-      sourceEvidence: d.source_evidence,
-      versions: d.versions || [],
-    };
+    return this.mapDocument(d);
   }
 
   async regenerateDocument(
@@ -129,7 +123,12 @@ export class ApiDocumentationService implements DocumentationService {
     });
 
     if (!res.ok) {
-      throw new Error(`Failed to regenerate document: ${res.statusText}`);
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          `Failed to regenerate document: ${res.statusText}`
+      );
     }
 
     return await this.getDocument(repositoryId, type);
@@ -151,7 +150,12 @@ export class ApiDocumentationService implements DocumentationService {
     });
 
     if (!res.ok) {
-      throw new Error(`Failed to generate documentation package: ${res.statusText}`);
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          `Failed to generate documentation package: ${res.statusText}`
+      );
     }
 
     return this.getDocuments(repositoryId);

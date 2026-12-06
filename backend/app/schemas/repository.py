@@ -128,6 +128,35 @@ class RepositoryFileNode(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class FileContentSymbolItem(BaseModel):
+    id: str
+    name: str
+    symbol_type: str
+    start_line: int
+    end_line: int
+    signature: Optional[str] = None
+    docstring: Optional[str] = None
+    visibility: str = "public"
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class RepositoryFileContentResponse(BaseModel):
+    id: str
+    repository_id: str
+    path: str
+    name: str
+    language: Optional[str] = None
+    size_bytes: int = 0
+    is_binary: bool = False
+    is_truncated: bool = False
+    source_available: bool = True
+    line_count: int = 0
+    content: str = ""
+    symbols: List[FileContentSymbolItem] = []
+    imports: List[str] = []
+
+
 class RepositoryOverviewResponse(BaseModel):
     repository: RepositoryResponse
     available_branches: List[RepositoryBranchResponse] = []

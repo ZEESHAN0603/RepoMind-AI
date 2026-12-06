@@ -14,6 +14,30 @@ export class ApiAssistantService implements AssistantService {
     return Array.isArray(data) ? data : [];
   }
 
+  async createConversation(
+    repositoryId: string,
+    title?: string
+  ): Promise<AssistantConversation> {
+    const res = await apiFetch(`/repositories/${repositoryId}/conversations`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(title ? { title } : {}),
+    });
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          `Failed to create conversation: HTTP ${res.status}`
+      );
+    }
+
+    return await res.json();
+  }
+
   async getSuggestedQuestions(repositoryId: string): Promise<string[]> {
     const res = await apiFetch(`/repositories/${repositoryId}/chat/suggestions`);
     if (!res.ok) {
@@ -33,16 +57,27 @@ export class ApiAssistantService implements AssistantService {
     conversationId: string,
     prompt: string
   ): Promise<AssistantMessage> {
-    const res = await apiFetch(
-      `/repositories/${repositoryId}/conversations/${conversationId}/messages`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ prompt }),
+    let res: Response;
+    try {
+      res = await apiFetch(
+        `/repositories/${repositoryId}/conversations/${conversationId}/messages`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ prompt }),
+        }
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.toLowerCase().includes('failed to fetch') || msg.toLowerCase().includes('networkerror')) {
+        throw new Error(
+          'Unable to reach the RepoMind AI backend. The server may be waking up from a cold start or experiencing a network timeout — please retry in a few seconds.'
+        );
       }
-    );
+      throw err;
+    }
 
     if (!res.ok) {
       const errJson = await res.json().catch(() => null);

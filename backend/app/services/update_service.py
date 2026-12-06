@@ -44,8 +44,10 @@ class UpdateService:
         session: AsyncSession,
         repository_id: str,
         user_id: str,
+        page: int = 1,
+        per_page: int = 20,
     ) -> Dict[str, Any]:
-        """Returns update history timeline, latest remote commit status, and versions."""
+        """Returns update history timeline, paginated GitHub commit history, latest remote commit status, and versions."""
         repo_repo = RepositoryRepository(session)
         update_repo = UpdateRepository(session)
 
@@ -53,30 +55,79 @@ class UpdateService:
         if not repo:
             raise NotFoundException("Repository not found")
 
-        runs = await update_repo.list_update_runs_by_repo(repository_id, limit=30)
-        versions = await update_repo.list_versions_by_repo(repository_id, limit=30)
+        runs = await update_repo.list_update_runs_by_repo(repository_id, limit=50)
+        versions = await update_repo.list_versions_by_repo(repository_id, limit=50)
 
-        # Check for remote updates if GitHub
+        run_by_sha: Dict[str, str] = {}
+        for r in runs:
+            if r.target_commit_sha and r.target_commit_sha not in run_by_sha:
+                run_by_sha[r.target_commit_sha] = r.id
+            elif r.target_version and r.target_version.commit_sha and r.target_version.commit_sha not in run_by_sha:
+                run_by_sha[r.target_version.commit_sha] = r.id
+
+        # Check for remote updates & fetch commit history if GitHub
         latest_remote_sha = None
         has_pending = False
+        remote_check_failed = False
+        remote_check_error = None
+        commit_history: List[Dict[str, Any]] = []
+        has_more_commits = False
+
         if repo.source_type.startswith("github") and repo.repository_url:
             try:
                 owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
                 target_branch = repo.default_branch or "main"
-                latest_remote_sha = await GitHubService.get_latest_commit_sha(owner, repo_name, target_branch)
-                if latest_remote_sha and repo.current_commit_sha and latest_remote_sha != repo.current_commit_sha:
+
+                raw_commits = await GitHubService.list_recent_commits(
+                    owner,
+                    repo_name,
+                    branch=target_branch,
+                    limit=per_page,
+                    page=page,
+                )
+                for c in raw_commits:
+                    sha = c.get("sha") or ""
+                    commit_history.append({
+                        "sha": sha,
+                        "short_sha": c.get("short_sha") or sha[:7],
+                        "message": c.get("message") or "",
+                        "author_name": c.get("author_name"),
+                        "author_email": c.get("author_email"),
+                        "author_date": c.get("author_date"),
+                        "html_url": c.get("html_url"),
+                        "analyzed_run_id": run_by_sha.get(sha),
+                    })
+                has_more_commits = len(raw_commits) >= per_page
+
+                if page == 1 and commit_history:
+                    latest_remote_sha = commit_history[0]["sha"]
+                else:
+                    latest_remote_sha = await GitHubService.get_latest_commit_sha(owner, repo_name, target_branch)
+
+                if not latest_remote_sha:
+                    remote_check_failed = True
+                    remote_check_error = "Unable to verify latest remote commit from GitHub."
+                elif repo.current_commit_sha and latest_remote_sha != repo.current_commit_sha:
                     has_pending = True
             except Exception as e:
-                logger.warning("Could not check remote GitHub SHA: %s", e)
+                logger.warning("Could not check remote GitHub history: %s", e)
+                remote_check_failed = True
+                remote_check_error = str(e)
 
         return {
             "repository_id": repository_id,
             "current_commit_sha": repo.current_commit_sha,
             "latest_remote_sha": latest_remote_sha or repo.current_commit_sha,
             "has_pending_updates": has_pending,
+            "remote_check_failed": remote_check_failed,
+            "remote_check_error": remote_check_error,
             "total_runs": len(runs),
             "update_runs": runs,
             "versions": versions,
+            "commit_history": commit_history,
+            "commit_history_page": page,
+            "commit_history_per_page": per_page,
+            "has_more_commits": has_more_commits,
         }
 
     async def run_update_analysis(
@@ -107,6 +158,24 @@ class UpdateService:
         if not repo:
             raise NotFoundException("Repository not found")
 
+        # Auto-resolve latest remote SHA for GitHub repos when explicit commits are not supplied
+        if (
+            repo.source_type.startswith("github")
+            and repo.repository_url
+            and not target_version_id
+            and not target_commit_sha
+        ):
+            try:
+                owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
+                target_branch = repo.default_branch or "main"
+                remote_sha = await GitHubService.get_latest_commit_sha(owner, repo_name, target_branch)
+                if remote_sha:
+                    target_commit_sha = remote_sha
+                    if not base_commit_sha and not base_version_id and repo.current_commit_sha and repo.current_commit_sha != remote_sha:
+                        base_commit_sha = repo.current_commit_sha
+            except Exception as e:
+                logger.warning("Could not resolve latest remote commit SHA for %s: %s", repository_id, e)
+
         # 1. Resolve Target Version
         target_version: Optional[RepositoryVersion] = None
         if target_version_id:
@@ -114,10 +183,20 @@ class UpdateService:
         elif target_commit_sha:
             target_version = await update_repo.get_version_by_commit(repository_id, target_commit_sha)
             if not target_version:
+                commit_meta: Dict[str, Any] = {}
+                if repo.source_type.startswith("github") and repo.repository_url:
+                    try:
+                        owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
+                        commit_meta = await GitHubService.get_commit_details(owner, repo_name, target_commit_sha)
+                    except Exception:
+                        commit_meta = {}
                 target_version = RepositoryVersion(
                     repository_id=repository_id,
                     version_tag=f"commit:{target_commit_sha[:7]}",
                     commit_sha=target_commit_sha,
+                    commit_message=commit_meta.get("message"),
+                    author_name=commit_meta.get("author_name"),
+                    author_email=commit_meta.get("author_email"),
                     source_type="github_commit" if repo.source_type.startswith("github") else "snapshot",
                 )
                 target_version = await update_repo.create_version(target_version)
@@ -140,15 +219,15 @@ class UpdateService:
             base_version = await update_repo.get_version_by_commit(repository_id, base_commit_sha)
 
         # 3. Detect File Changes
-        # If GitHub compare is possible:
         file_diff_records: List[Dict[str, Any]] = []
+        base_file_map: Dict[str, str] = {}
         is_github_compare = False
 
-        if repo.source_type.startswith("github") and base_commit_sha and target_commit_sha:
+        if repo.source_type.startswith("github") and base_commit_sha and target_commit_sha and base_commit_sha != target_commit_sha:
             try:
                 owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
                 compare_data = await GitHubService.compare_commits(owner, repo_name, base_commit_sha, target_commit_sha)
-                if compare_data.get("files"):
+                if compare_data.get("files") is not None and compare_data.get("status") != "unknown":
                     is_github_compare = True
                     for f in compare_data["files"]:
                         cat = UpdateDetectionService.categorize_file(f["filename"])
@@ -176,6 +255,8 @@ class UpdateService:
                             "summary": f"{change_type.capitalize()} {f['filename']} (+{f.get('additions', 0)}/-{f.get('deletions', 0)})",
                         })
             except Exception as e:
+                if getattr(e, "code", None) == "GITHUB_RATE_LIMITED":
+                    raise
                 logger.warning("GitHub compare API failed, falling back to local workspace inspection: %s", e)
 
         # Fallback to local workspace files comparison
@@ -195,47 +276,52 @@ class UpdateService:
                         except Exception:
                             current_files[rel] = ""
 
-            # Resolve baseline files from snapshot or database
-            base_file_map: Dict[str, str] = {}
+            if not current_files and repo.source_type.startswith("github") and target_commit_sha and (not base_commit_sha or base_commit_sha == target_commit_sha):
+                # Identical commit or no local workspace after restart; avoid false "all files deleted" diff
+                file_diff_records = []
+            elif not current_files and not workspace_path.exists():
+                raise BadRequestException(
+                    "Repository workspace files are not available on disk. Re-sync the repository to compare local changes."
+                )
+            else:
+                # Resolve baseline files from snapshot or database
+                base_snap_tag = base_version.version_tag if base_version else "baseline"
+                snap_path = self.workspace_service.get_snapshot_path(user_id, repository_id, base_snap_tag)
+                if not snap_path.exists() and base_snap_tag != "baseline":
+                    snap_path = self.workspace_service.get_snapshot_path(user_id, repository_id, "baseline")
 
-            # 1. Attempt to load base files from workspace snapshot
-            base_snap_tag = base_version.version_tag if base_version else "baseline"
-            snap_path = self.workspace_service.get_snapshot_path(user_id, repository_id, base_snap_tag)
-            if not snap_path.exists() and base_snap_tag != "baseline":
-                snap_path = self.workspace_service.get_snapshot_path(user_id, repository_id, "baseline")
-
-            if snap_path.exists():
-                for p in snap_path.rglob("*"):
-                    if p.is_file() and not any(part.startswith(".git") for part in p.parts):
-                        rel = p.relative_to(snap_path).as_posix()
-                        try:
-                            if p.stat().st_size <= 1024 * 1024:
-                                base_file_map[rel] = p.read_text(encoding="utf-8", errors="ignore")
-                            else:
+                if snap_path.exists():
+                    for p in snap_path.rglob("*"):
+                        if p.is_file() and not any(part.startswith(".git") for part in p.parts):
+                            rel = p.relative_to(snap_path).as_posix()
+                            try:
+                                if p.stat().st_size <= 1024 * 1024:
+                                    base_file_map[rel] = p.read_text(encoding="utf-8", errors="ignore")
+                                else:
+                                    base_file_map[rel] = ""
+                            except Exception:
                                 base_file_map[rel] = ""
-                        except Exception:
-                            base_file_map[rel] = ""
 
-            # 2. Fallback to database files if snapshot not present
-            if not base_file_map:
-                if base_version:
-                    prior_runs = await update_repo.list_update_runs_by_repo(repository_id)
-                    for pr in prior_runs:
-                        if pr.target_version_id == base_version.id:
-                            for pfc in pr.file_changes:
-                                if pfc.change_type != "deleted":
-                                    base_file_map[pfc.path] = ""
-
+                # 2. Fallback to database files if snapshot not present
                 if not base_file_map:
-                    db_files = await file_repo.list_files_by_repo(repository_id)
-                    for db_f in db_files:
-                        if db_f.file_type == "file":
-                            base_file_map[db_f.path] = ""
+                    if base_version:
+                        prior_runs = await update_repo.list_update_runs_by_repo(repository_id)
+                        for pr in prior_runs:
+                            if pr.target_version_id == base_version.id:
+                                for pfc in pr.file_changes:
+                                    if pfc.change_type != "deleted":
+                                        base_file_map[pfc.path] = ""
 
-            file_diff_records = UpdateDetectionService.detect_file_changes(
-                base_files=base_file_map,
-                target_files=current_files,
-            )
+                    if not base_file_map:
+                        db_files = await file_repo.list_files_by_repo(repository_id)
+                        for db_f in db_files:
+                            if db_f.file_type == "file":
+                                base_file_map[db_f.path] = ""
+
+                file_diff_records = UpdateDetectionService.detect_file_changes(
+                    base_files=base_file_map,
+                    target_files=current_files,
+                )
 
         # 4. AST Symbol Diffing for Modified Source Files
         symbol_diff_records: List[Dict[str, Any]] = []

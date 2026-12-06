@@ -87,9 +87,9 @@ class Settings(BaseSettings):
     NVIDIA_RERANK_ENABLED: bool = True
     NVIDIA_RERANK_CANDIDATE_COUNT: int = 18
     NVIDIA_RERANK_TOP_N: int = 6
-    NVIDIA_TIMEOUT_SECONDS: float = 60.0
+    NVIDIA_TIMEOUT_SECONDS: float = 45.0
     NVIDIA_CONNECT_TIMEOUT_SECONDS: float = 10.0
-    NVIDIA_MAX_RETRIES: int = 3
+    NVIDIA_MAX_RETRIES: int = 1
     NVIDIA_RETRY_BACKOFF_SECONDS: float = 0.5
 
     @property

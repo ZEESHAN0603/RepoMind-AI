@@ -465,6 +465,23 @@ class NvidiaProvider(BaseLLMProvider):
         first_choice = choices[0] if isinstance(choices[0], dict) else {}
         message_obj = first_choice.get("message") if isinstance(first_choice.get("message"), dict) else {}
         content = message_obj.get("content")
+        reasoning_fallback = message_obj.get("reasoning_content") or message_obj.get("reasoning")
+        refusal = message_obj.get("refusal")
+
+        if (not isinstance(content, str) or not content.strip()) and isinstance(reasoning_fallback, str) and reasoning_fallback.strip():
+            logger.info(
+                "NVIDIA chat response had empty content; using reasoning_content fallback (model=%s, finish_reason=%s).",
+                target_model,
+                first_choice.get("finish_reason"),
+            )
+            content = reasoning_fallback.strip()
+
+        if (not isinstance(content, str) or not content.strip()) and isinstance(refusal, str) and refusal.strip():
+            raise ContentSafetyRejectedError(
+                f"NVIDIA chat response refused request: {refusal.strip()[:200]}",
+                provider=self.provider_name,
+                status_code=400,
+            )
 
         if not isinstance(content, str) or not content.strip():
             logger.warning(
@@ -487,6 +504,12 @@ class NvidiaProvider(BaseLLMProvider):
                 "NVIDIA chat response returned empty message content.",
                 provider=self.provider_name,
             )
+
+        import re
+        if "<think>" in content and "</think>" in content:
+            stripped = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
+            if stripped:
+                content = stripped
 
         usage_obj = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         prompt_tokens = int(usage_obj.get("prompt_tokens", 0) or 0)

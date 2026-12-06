@@ -16,7 +16,6 @@ import {
 import { Link, useParams } from 'react-router-dom';
 import { ConfidenceBadge } from '@/components/common/ConfidenceBadge';
 import { ErrorState } from '@/components/common/ErrorState';
-import { SampleDataBanner } from '@/components/common/SampleDataBanner';
 import { StatusText } from '@/components/common/StatusText';
 import { Button } from '@/components/ui/button';
 import {
@@ -57,8 +56,8 @@ export function RepositoryOverviewPage() {
   });
 
   const treeQuery = useQuery({
-    queryKey: ['file-tree', id],
-    queryFn: () => explorerService.getFileTree(id),
+    queryKey: ['file-tree-preview', id],
+    queryFn: () => explorerService.getFileTree(id, 2),
   });
 
   if (overviewQuery.isError) {
@@ -129,12 +128,6 @@ export function RepositoryOverviewPage() {
       to: getRepositoryRoute(id, 'docs'),
       icon: BookOpen,
     },
-    {
-      label: 'AI Assistant',
-      desc: 'Sample Q&A with code citations',
-      to: getRepositoryRoute(id, 'assistant'),
-      icon: MessageSquareCode,
-    },
   ];
 
   return (
@@ -185,16 +178,17 @@ export function RepositoryOverviewPage() {
               Open Explorer
             </Link>
           </Button>
-          <Button asChild variant="outline" size="sm">
-            <Link to={getRepositoryRoute(id, 'assistant')}>
-              <MessageSquareCode className="mr-1.5 size-4" />
-              Ask Assistant
-            </Link>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => window.dispatchEvent(new CustomEvent('repomind:open-assistant'))}
+          >
+            <MessageSquareCode className="mr-1.5 size-4" />
+            Ask Assistant
           </Button>
         </div>
       </div>
-
-      <SampleDataBanner />
 
       {/* Stats Strip */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -281,11 +275,16 @@ export function RepositoryOverviewPage() {
             <CardHeader>
               <CardTitle className="text-base">Important Modules</CardTitle>
               <CardDescription>
-                Key files and architectural entry points identified in sample index
+                Key files and architectural entry points identified in repository index
               </CardDescription>
             </CardHeader>
             <CardContent className="divide-y divide-border p-0">
-              {importantModules.map((mod) => (
+              {importantModules.length === 0 ? (
+                <p className="px-6 py-4 text-xs text-muted-foreground">
+                  Open Architecture or Dependencies to inspect module-level entry points.
+                </p>
+              ) : (
+                importantModules.map((mod) => (
                 <div
                   key={mod.path}
                   className="flex flex-col gap-2 px-6 py-3.5 sm:flex-row sm:items-center sm:justify-between"
@@ -306,7 +305,8 @@ export function RepositoryOverviewPage() {
                     <p className="text-xs text-muted-foreground">{mod.role}</p>
                   </div>
                 </div>
-              ))}
+              ))
+              )}
             </CardContent>
           </Card>
 
@@ -314,7 +314,7 @@ export function RepositoryOverviewPage() {
             <CardHeader className="flex flex-row items-center justify-between">
               <div>
                 <CardTitle className="text-base">Recent Commits</CardTitle>
-                <CardDescription>Sample commit history snapshot</CardDescription>
+                <CardDescription>Latest indexed repository snapshot</CardDescription>
               </div>
               <Button asChild variant="ghost" size="sm">
                 <Link to={getRepositoryRoute(id, 'updates')}>

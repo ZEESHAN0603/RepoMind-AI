@@ -180,3 +180,106 @@ def test_entry_point_detector_diverse_types():
 
     main_entry = next(e for e in detected if e.entry_type == "main_entry")
     assert "main.py" in main_entry.file_path
+
+
+def test_execution_graph_builder_preserves_inferred_and_explains_unresolved():
+    from app.models.code_call import CodeCall
+    from app.models.code_symbol import CodeSymbol
+    from app.models.execution_entry_point import ExecutionEntryPoint
+    from app.models.repository_file import RepositoryFile
+    from app.services.execution_graph_builder import ExecutionFlowGraphBuilder
+
+    f_main = RepositoryFile(
+        id="f-1",
+        repository_id="repo-1",
+        path="/src/main.py",
+        file_type="file",
+        language="python",
+    )
+    sym_leaf = CodeSymbol(
+        id="sym-leaf",
+        repository_id="repo-1",
+        file_id="f-1",
+        name="leaf_helper",
+        symbol_type="function",
+        signature="def leaf_helper()",
+        start_line=1,
+        end_line=3,
+        parameters="[]",
+    )
+    sym_root = CodeSymbol(
+        id="sym-root",
+        repository_id="repo-1",
+        file_id="f-1",
+        name="run_pipeline",
+        symbol_type="function",
+        signature="def run_pipeline()",
+        start_line=5,
+        end_line=15,
+        parameters="[]",
+    )
+
+    calls = [
+        CodeCall(
+            id="c-1",
+            repository_id="repo-1",
+            caller_symbol_id="sym-root",
+            callee_symbol_id=None,
+            caller_name="run_pipeline",
+            callee_name="service.process",
+            caller_file_path="src/main.py",
+            callee_file_path="src/service.py",
+            line_number=8,
+            call_type="cross_file_call",
+            resolution_status="resolved_internal",
+            confidence="inferred",
+            arguments_json='["payload"]',
+            evidence="service.process(payload)",
+        ),
+        CodeCall(
+            id="c-2",
+            repository_id="repo-1",
+            caller_symbol_id="sym-root",
+            callee_symbol_id=None,
+            caller_name="run_pipeline",
+            callee_name="dynamic_cb",
+            caller_file_path="src/main.py",
+            callee_file_path=None,
+            line_number=10,
+            call_type="function_call",
+            resolution_status="unresolved",
+            confidence="unknown",
+            arguments_json="[]",
+            evidence="",
+        ),
+    ]
+
+    builder = ExecutionFlowGraphBuilder(
+        repository_id="repo-1",
+        repository_name="TestRepo",
+        files=[f_main],
+        symbols=[sym_leaf, sym_root],
+        endpoints=[],
+        calls=calls,
+        entry_points=[],
+    )
+    workspace = builder.build_workspace()
+
+    # Path normalized without leading slash
+    fn_root = next(f for f in workspace["functions"] if f["id"] == "sym-root")
+    assert fn_root["filePath"] == "src/main.py"
+
+    # Heuristic entry point prioritizes sym-root (has callees, no callers) over sym-leaf
+    assert workspace["traces"]
+    first_trace = workspace["traces"][0]
+    assert first_trace["flow"]["rootNodeId"] == "sym-root"
+
+    # Both inferred cross-file call (without callee_symbol_id) and unresolved call are preserved
+    steps = first_trace["flow"]["steps"]
+    assert len(steps) == 2
+    assert steps[0]["callee"] == "service.process"
+    assert steps[0]["status"] == "inferred"
+    assert steps[1]["callee"] == "dynamic_cb"
+    assert steps[1]["status"] == "unresolved"
+    assert "Static analysis cannot determine the target" in steps[1]["description"]
+

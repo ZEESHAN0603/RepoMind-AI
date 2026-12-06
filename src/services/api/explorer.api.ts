@@ -2,11 +2,87 @@ import type { ExplorerService } from './intelligence.service';
 import type { CodeSymbol, FileIntelligence, RepositoryFileNode } from '@/types';
 import { apiFetch } from './client';
 
+const EXTENSION_MONACO_LANG: Record<string, string> = {
+  ts: 'typescript',
+  tsx: 'typescript',
+  mts: 'typescript',
+  cts: 'typescript',
+  js: 'javascript',
+  jsx: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  py: 'python',
+  pyw: 'python',
+  go: 'go',
+  json: 'json',
+  md: 'markdown',
+  markdown: 'markdown',
+  rs: 'rust',
+  java: 'java',
+  cpp: 'cpp',
+  cc: 'cpp',
+  hpp: 'cpp',
+  c: 'c',
+  h: 'c',
+  cs: 'csharp',
+  rb: 'ruby',
+  php: 'php',
+  sh: 'shell',
+  bash: 'shell',
+  zsh: 'shell',
+  ps1: 'powershell',
+  sql: 'sql',
+  html: 'html',
+  htm: 'html',
+  css: 'css',
+  scss: 'scss',
+  less: 'less',
+  yaml: 'yaml',
+  yml: 'yaml',
+  xml: 'xml',
+  toml: 'ini',
+  ini: 'ini',
+  dockerfile: 'dockerfile',
+};
+
+function resolveMonacoLanguage(filePath: string, backendLanguage?: string | null): string {
+  const fileName = filePath.split('/').pop()?.toLowerCase() ?? '';
+  if (fileName === 'dockerfile') return 'dockerfile';
+  const ext = fileName.includes('.') ? fileName.split('.').pop() ?? '' : '';
+  if (ext && EXTENSION_MONACO_LANG[ext]) {
+    return EXTENSION_MONACO_LANG[ext];
+  }
+  if (backendLanguage) {
+    const normalized = backendLanguage.toLowerCase();
+    if (normalized === 'c++') return 'cpp';
+    if (normalized === 'c#') return 'csharp';
+    return normalized;
+  }
+  return 'plaintext';
+}
+
+function mapSymbolKind(symbolType: string): CodeSymbol['kind'] {
+  if (symbolType === 'class') return 'class';
+  if (symbolType === 'interface') return 'interface';
+  if (symbolType === 'endpoint') return 'endpoint';
+  if (symbolType === 'hook') return 'hook';
+  return 'function';
+}
+
 export class ApiExplorerService implements ExplorerService {
-  async getFileTree(repositoryId: string): Promise<RepositoryFileNode[]> {
-    const res = await apiFetch(`/repositories/${repositoryId}/files`);
+  async getFileTree(
+    repositoryId: string,
+    maxDepth?: number
+  ): Promise<RepositoryFileNode[]> {
+    const query = maxDepth !== undefined ? `?max_depth=${maxDepth}` : '';
+    const res = await apiFetch(`/repositories/${repositoryId}/files${query}`);
     if (!res.ok) {
-      throw new Error(`Failed to load file tree: ${res.statusText}`);
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          `Failed to load file tree: ${res.statusText}`
+      );
     }
 
     const data = await res.json();
@@ -18,59 +94,66 @@ export class ApiExplorerService implements ExplorerService {
     repositoryId: string,
     filePath: string
   ): Promise<FileIntelligence> {
-    const extension = filePath.split('.').pop()?.toLowerCase() ?? 'text';
-    const languageMap: Record<string, string> = {
-      ts: 'typescript',
-      tsx: 'typescript',
-      js: 'javascript',
-      jsx: 'javascript',
-      py: 'python',
-      go: 'go',
-      json: 'json',
-      md: 'markdown',
-      rs: 'rust',
-      java: 'java',
-      cpp: 'cpp',
-      c: 'c',
-    };
-    const language = languageMap[extension] ?? 'plaintext';
-
-    // Query symbols for this file path
     const res = await apiFetch(
-      `/repositories/${repositoryId}/symbols?search=${encodeURIComponent(filePath)}`
+      `/repositories/${repositoryId}/files/content?path=${encodeURIComponent(filePath)}`
     );
 
-    let symbols: CodeSymbol[] = [];
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data)) {
-        symbols = data.map((sym: any) => ({
-          id: sym.id,
-          name: sym.name,
-          kind: (sym.symbol_type === 'function' ? 'function' : sym.symbol_type === 'class' ? 'class' : 'variable') as any,
-          startLine: sym.start_line,
-          endLine: sym.end_line,
-          signature: sym.signature || `${sym.name}()`,
-          summary: sym.docstring || `${sym.visibility || 'public'} ${sym.symbol_type} ${sym.name}`,
-          confidence: 'verified' as const,
-        }));
-      }
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          `Failed to load file '${filePath}': HTTP ${res.status}`
+      );
     }
 
-    const fileName = filePath.split('/').pop() ?? filePath;
+    const data = await res.json();
+    const rawSymbols = Array.isArray(data.symbols) ? data.symbols : [];
+    const symbols: CodeSymbol[] = rawSymbols.map((sym: any) => ({
+      id: sym.id,
+      name: sym.name,
+      kind: mapSymbolKind(sym.symbol_type),
+      startLine: sym.start_line,
+      endLine: sym.end_line,
+      signature: sym.signature || `${sym.name}()`,
+      summary:
+        sym.docstring ||
+        `${sym.visibility || 'public'} ${sym.symbol_type} ${sym.name}`,
+      confidence: 'verified' as const,
+    }));
+
+    const imports: string[] = Array.isArray(data.imports) ? data.imports : [];
+    const language = resolveMonacoLanguage(filePath, data.language);
+    const isBinary = Boolean(data.is_binary);
+    const isTruncated = Boolean(data.is_truncated);
+    const sourceAvailable = data.source_available !== false;
+
+    const explanation = isBinary
+      ? `Binary file (${data.size_bytes ?? 0} bytes). Source preview is disabled.`
+      : !sourceAvailable
+        ? `File metadata is indexed at "${filePath}", but source text is not currently available on disk.`
+        : symbols.length > 0
+          ? `Indexed ${language} file (${data.line_count ?? 0} lines) containing ${symbols.length} extracted symbol(s) and ${imports.length} import(s).`
+          : `Indexed ${language} file (${data.line_count ?? 0} lines) with ${imports.length} detected import(s).`;
+
     return {
-      path: filePath,
+      path: data.path || filePath,
       language,
-      confidence: symbols.length > 0 ? 'verified' : 'inferred',
-      explanation: symbols.length > 0
-        ? `Source file contains ${symbols.length} identified symbol(s) analyzed by the static AST parsing engine.`
-        : `Source module indexed at "${filePath}".`,
-      relatedFiles: [],
-      dependencies: [],
-      sourceReferences: symbols.map((s) => ({ label: s.name, line: s.startLine })),
+      content: typeof data.content === 'string' ? data.content : '',
+      explanation,
+      confidence: symbols.length > 0 || sourceAvailable ? 'verified' : 'inferred',
       symbols,
-      content: `// Source File: ${filePath}\n// Symbols identified: ${symbols.length}\n\n` +
-        symbols.map((s) => `// Line ${s.startLine}-${s.endLine}: ${s.signature}\n`).join(''),
+      relatedFiles: [],
+      dependencies: imports,
+      sourceReferences: symbols.map((s) => ({
+        label: s.name,
+        line: s.startLine,
+      })),
+      isBinary,
+      isTruncated,
+      sourceAvailable,
+      sizeBytes: data.size_bytes ?? 0,
+      lineCount: data.line_count ?? 0,
     };
   }
 }

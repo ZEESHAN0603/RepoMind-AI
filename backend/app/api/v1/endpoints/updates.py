@@ -44,15 +44,23 @@ async def _verify_repo_access(repository_id: str, user_id: str, db: AsyncSession
     response_model=UpdateHistoryResponse,
     status_code=status.HTTP_200_OK,
     summary="Get repository update history",
-    description="Returns timeline of analyzed update runs, versions, and sync status.",
+    description="Returns timeline of analyzed update runs, paginated GitHub commit history, versions, and sync status.",
 )
 async def get_repository_update_history(
     repository_id: str,
+    page: int = Query(1, ge=1, description="GitHub commit history page number"),
+    per_page: int = Query(20, ge=1, le=100, description="GitHub commits per page"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> UpdateHistoryResponse:
     await _verify_repo_access(repository_id, current_user.id, db)
-    history_data = await update_service.get_history(db, repository_id, current_user.id)
+    history_data = await update_service.get_history(
+        db,
+        repository_id,
+        current_user.id,
+        page=page,
+        per_page=per_page,
+    )
     return UpdateHistoryResponse.model_validate(history_data)
 
 

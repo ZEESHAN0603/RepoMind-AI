@@ -77,6 +77,8 @@ type DepNodeData = DependencyModuleNode & {
   isDirectDep?: boolean;
   isDependent?: boolean;
   isDimmed?: boolean;
+  inCount?: number;
+  outCount?: number;
 };
 
 type DepRFNode = Node<Record<string, unknown> & DepNodeData, 'depNode'>;
@@ -138,12 +140,22 @@ function DependencyModuleCard({ data, selected }: NodeProps<DepRFNode>) {
           {data.language}
         </span>
       </div>
-      <p className="font-mono text-xs font-semibold text-foreground truncate">
+      <p className="font-mono text-xs font-semibold text-foreground truncate" title={data.label}>
         {data.label}
       </p>
-      <p className="mt-0.5 font-mono text-[10px] text-muted-foreground truncate">
+      <p className="mt-0.5 font-mono text-[10px] text-muted-foreground truncate" title={data.filePath}>
         {data.filePath}
       </p>
+      {(typeof data.inCount === 'number' || typeof data.outCount === 'number') && (
+        <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-border/50 pt-1 text-[10px] font-mono text-muted-foreground">
+          <span title="Incoming dependents (modules that import this)">
+            ↓ {data.inCount ?? 0} in
+          </span>
+          <span title="Outgoing dependencies (modules this imports)">
+            ↑ {data.outCount ?? 0} out
+          </span>
+        </div>
+      )}
       <Handle
         type="source"
         position={Position.Right}
@@ -165,6 +177,8 @@ function DependenciesWorkspace() {
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | DependencyCategory>('all');
   const [languageFilter, setLanguageFilter] = useState<string>('all');
+  const [folderFilter, setFolderFilter] = useState<string>('all');
+  const [viewMode, setViewMode] = useState<'graph' | 'table'>('graph');
   const [search, setSearch] = useState('');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedCycleId, setSelectedCycleId] = useState<string | null>(null);
@@ -183,7 +197,7 @@ function DependenciesWorkspace() {
     mutationFn: () => dependencyService.refreshDependencyAnalysis(id),
     onSuccess: (updated) => {
       queryClient.setQueryData(['dependency-analysis', id], updated);
-      toast.success('Sample dependency analysis refreshed.');
+      toast.success('Dependency analysis refreshed.');
     },
     onError: () => {
       toast.error('Failed to refresh dependency analysis.');
@@ -196,6 +210,48 @@ function DependenciesWorkspace() {
     const set = new Set<string>();
     data?.nodes.forEach((n) => set.add(n.language));
     return Array.from(set);
+  }, [data]);
+
+  const availableFolders = useMemo(() => {
+    const set = new Set<string>();
+    data?.nodes.forEach((n) => {
+      if (n.category === 'internal' && n.filePath) {
+        const parts = n.filePath.replace(/\\/g, '/').split('/').filter(Boolean);
+        if (parts.length > 1) {
+          set.add(parts.slice(0, Math.min(2, parts.length - 1)).join('/'));
+        } else {
+          set.add('root');
+        }
+      }
+    });
+    return Array.from(set).sort();
+  }, [data]);
+
+  const topConnectedModules = useMemo(() => {
+    if (!data) return [];
+    const counts = new Map<string, { inCount: number; outCount: number }>();
+    for (const rel of data.relationships) {
+      const s = counts.get(rel.sourceModule) ?? { inCount: 0, outCount: 0 };
+      s.outCount += 1;
+      counts.set(rel.sourceModule, s);
+
+      const t = counts.get(rel.targetModule) ?? { inCount: 0, outCount: 0 };
+      t.inCount += 1;
+      counts.set(rel.targetModule, t);
+    }
+    return data.nodes
+      .map((n) => {
+        const c = counts.get(n.id) ?? counts.get(n.label) ?? { inCount: 0, outCount: 0 };
+        return {
+          node: n,
+          inCount: c.inCount,
+          outCount: c.outCount,
+          total: c.inCount + c.outCount,
+        };
+      })
+      .filter((x) => x.total > 0)
+      .sort((a, b) => b.total - a.total)
+      .slice(0, 6);
   }, [data]);
 
   const selectedCycle = useMemo(
@@ -224,6 +280,17 @@ function DependenciesWorkspace() {
       if (languageFilter !== 'all' && rel.language !== languageFilter) {
         return false;
       }
+      if (folderFilter !== 'all') {
+        const srcMatch =
+          folderFilter === 'root'
+            ? !rel.sourcePath.includes('/')
+            : rel.sourcePath.startsWith(`${folderFilter}/`) || rel.sourcePath === folderFilter;
+        const tgtMatch =
+          folderFilter === 'root'
+            ? !rel.targetPath.includes('/')
+            : rel.targetPath.startsWith(`${folderFilter}/`) || rel.targetPath === folderFilter;
+        if (!srcMatch && !tgtMatch) return false;
+      }
       if (q) {
         return (
           rel.sourceModule.toLowerCase().includes(q) ||
@@ -233,7 +300,7 @@ function DependenciesWorkspace() {
       }
       return true;
     });
-  }, [data, categoryFilter, languageFilter, search]);
+  }, [data, categoryFilter, languageFilter, folderFilter, search]);
 
   const computedGraph = useMemo(() => {
     if (!data) return { nodes: [] as DepRFNode[], edges: [] as Edge[] };
@@ -246,7 +313,7 @@ function DependenciesWorkspace() {
       if (languageFilter !== 'all' && n.language !== languageFilter) {
         return activeModuleNames.has(n.id);
       }
-      if (search.trim() || categoryFilter !== 'all') {
+      if (search.trim() || categoryFilter !== 'all' || folderFilter !== 'all') {
         return activeModuleNames.has(n.id);
       }
       return true;
@@ -267,11 +334,23 @@ function DependenciesWorkspace() {
       }
     }
 
+    const degreeMap = new Map<string, { inCount: number; outCount: number }>();
+    for (const rel of data.relationships) {
+      const s = degreeMap.get(rel.sourceModule) ?? { inCount: 0, outCount: 0 };
+      s.outCount += 1;
+      degreeMap.set(rel.sourceModule, s);
+
+      const t = degreeMap.get(rel.targetModule) ?? { inCount: 0, outCount: 0 };
+      t.inCount += 1;
+      degreeMap.set(rel.targetModule, t);
+    }
+
     const rfNodes: DepRFNode[] = visibleModuleNodes.map((node) => {
       const isSelected = node.id === selectedNodeId;
       const isDirectDep = directDeps.has(node.id);
       const isDependent = dependents.has(node.id);
       const isSelectedCycle = selectedCycleNodeSet.has(node.id);
+      const deg = degreeMap.get(node.id) ?? degreeMap.get(node.label) ?? { inCount: 0, outCount: 0 };
 
       let isDimmed = false;
       if (selectedCycle) {
@@ -292,6 +371,8 @@ function DependenciesWorkspace() {
           isDirectDep,
           isDependent,
           isDimmed,
+          inCount: deg.inCount,
+          outCount: deg.outCount,
         },
       };
     });
@@ -367,6 +448,7 @@ function DependenciesWorkspace() {
     data,
     filteredRelationships,
     languageFilter,
+    folderFilter,
     search,
     categoryFilter,
     selectedNodeId,
@@ -414,6 +496,8 @@ function DependenciesWorkspace() {
       }
       setCategoryFilter('all');
       setLanguageFilter('all');
+      setFolderFilter('all');
+      setViewMode('graph');
       setSearch('');
       setSelectedNodeId(null);
       setSelectedCycleId(cycleId);
@@ -437,7 +521,18 @@ function DependenciesWorkspace() {
     if (!node) return null;
     const outgoing = data.relationships.filter((r) => r.sourceModule === selectedNodeId);
     const incoming = data.relationships.filter((r) => r.targetModule === selectedNodeId);
-    return { node, outgoing, incoming };
+    const directTargets = new Set(outgoing.map((r) => r.targetModule));
+    const indirectSet = new Set<string>();
+    for (const rel of data.relationships) {
+      if (
+        directTargets.has(rel.sourceModule) &&
+        rel.targetModule !== selectedNodeId &&
+        !directTargets.has(rel.targetModule)
+      ) {
+        indirectSet.add(rel.targetModule);
+      }
+    }
+    return { node, outgoing, incoming, indirect: Array.from(indirectSet).slice(0, 10) };
   }, [selectedNodeId, data]);
 
   const selectedCycleRelationships = useMemo(() => {
@@ -505,7 +600,7 @@ function DependenciesWorkspace() {
 
       {/* 5 Summary Cards */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
-        <Card>
+        <Card title="Distinct internal files and external packages in the dependency graph">
           <CardHeader className="pb-1.5">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Total Modules
@@ -515,7 +610,7 @@ function DependenciesWorkspace() {
             {depQuery.isLoading ? '—' : data?.totalModules}
           </CardContent>
         </Card>
-        <Card>
+        <Card title="Total import/require edges discovered across the repository">
           <CardHeader className="pb-1.5">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Total Dependencies
@@ -525,7 +620,7 @@ function DependenciesWorkspace() {
             {depQuery.isLoading ? '—' : data?.totalImports}
           </CardContent>
         </Card>
-        <Card>
+        <Card title="Imports between files inside this repository">
           <CardHeader className="pb-1.5">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Internal Dependencies
@@ -535,7 +630,7 @@ function DependenciesWorkspace() {
             {depQuery.isLoading ? '—' : data?.internalCount}
           </CardContent>
         </Card>
-        <Card>
+        <Card title="Imports pointing to third-party or standard-library packages">
           <CardHeader className="pb-1.5">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               External Dependencies
@@ -545,7 +640,7 @@ function DependenciesWorkspace() {
             {depQuery.isLoading ? '—' : data?.externalCount}
           </CardContent>
         </Card>
-        <Card>
+        <Card title="Mutual import loops that can cause tight coupling or initialization issues">
           <CardHeader className="pb-1.5">
             <CardTitle className="text-xs font-medium text-muted-foreground">
               Circular Dependencies
@@ -556,6 +651,46 @@ function DependenciesWorkspace() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Plain-Language Repository Dependency Summary */}
+      {!depQuery.isLoading && data && (
+        <div className="rounded-xl border border-border bg-card px-4 py-3 text-xs text-muted-foreground leading-relaxed space-y-1">
+          <p className="font-semibold text-foreground">
+            Repository Dependency Overview
+          </p>
+          <p>
+            This codebase has <span className="font-semibold text-foreground">{data.totalModules}</span> modules connected by{' '}
+            <span className="font-semibold text-foreground">{data.totalImports}</span> dependency links (
+            <span className="text-foreground">{data.internalCount}</span> internal module-to-module imports and{' '}
+            <span className="text-foreground">{data.externalCount}</span> external package references).{' '}
+            {topConnectedModules[0] && (
+              <>
+                The most connected module is{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewMode('graph');
+                    handleFocusNode(topConnectedModules[0].node.id);
+                  }}
+                  className="font-mono font-semibold text-primary hover:underline"
+                >
+                  {topConnectedModules[0].node.label}
+                </button>{' '}
+                ({topConnectedModules[0].inCount} incoming, {topConnectedModules[0].outCount} outgoing).{' '}
+              </>
+            )}
+            {data.circularCount > 0 ? (
+              <span className="text-destructive font-medium">
+                {data.circularCount} circular dependency cycle(s) detected — review below to reduce tight coupling.
+              </span>
+            ) : (
+              <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                No circular import cycles were detected.
+              </span>
+            )}
+          </p>
+        </div>
+      )}
 
       {/* Filter Toolbar */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -585,32 +720,101 @@ function DependenciesWorkspace() {
               ))}
             </SelectContent>
           </Select>
+
+          {availableFolders.length > 0 && (
+            <Select value={folderFilter} onValueChange={setFolderFilter}>
+              <SelectTrigger aria-label="Filter by folder" className="h-8 w-44 text-xs">
+                <SelectValue placeholder="All Folders" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all" className="text-xs">
+                  All Folders
+                </SelectItem>
+                {availableFolders.map((folder) => (
+                  <SelectItem key={folder} value={folder} className="text-xs">
+                    {folder}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-muted p-1">
-          {(['all', 'internal', 'external', 'circular'] as const).map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => setCategoryFilter(cat)}
-              className={cn(
-                'rounded-md px-3 py-1 text-xs font-medium capitalize transition-colors whitespace-nowrap',
-                categoryFilter === cat
-                  ? 'bg-card text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              {cat === 'all' ? 'All Imports' : cat}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded-lg bg-muted p-1">
+            {(['graph', 'table'] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setViewMode(mode)}
+                className={cn(
+                  'rounded-md px-3 py-1 text-xs font-medium capitalize transition-colors whitespace-nowrap',
+                  viewMode === mode
+                    ? 'bg-card text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {mode === 'graph' ? 'Graph View' : 'Table View'}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-muted p-1">
+            {(['all', 'internal', 'external', 'circular'] as const).map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setCategoryFilter(cat)}
+                className={cn(
+                  'rounded-md px-3 py-1 text-xs font-medium capitalize transition-colors whitespace-nowrap',
+                  categoryFilter === cat
+                    ? 'bg-card text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                {cat === 'all' ? 'All Imports' : cat}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
+      {/* Most Connected Modules Quick Strip */}
+      {topConnectedModules.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-xs">
+          <span className="font-semibold text-foreground shrink-0">
+            Most Connected Modules:
+          </span>
+          {topConnectedModules.map(({ node, inCount, outCount }) => (
+            <button
+              key={node.id}
+              type="button"
+              onClick={() => {
+                setViewMode('graph');
+                handleFocusNode(node.id);
+              }}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors',
+                selectedNodeId === node.id
+                  ? 'border-primary bg-primary/10 text-primary font-semibold'
+                  : 'border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground'
+              )}
+            >
+              <span>{node.label}</span>
+              <span className="text-[10px] opacity-75">
+                ({inCount} in · {outCount} out)
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Interactive Dependency Graph + Inspector */}
+      {viewMode === 'graph' && (
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <Card
           className={cn(
-            'overflow-hidden py-0 flex flex-col h-[480px]',
+            'overflow-hidden py-0 flex flex-col h-[380px] sm:h-[440px] lg:h-[520px] min-h-0',
             selectedNodeInfo || selectedCycle ? 'lg:col-span-8' : 'lg:col-span-12'
           )}
         >
@@ -708,6 +912,7 @@ function DependenciesWorkspace() {
                 onEdgesChange={onEdgesChange}
                 colorMode={theme}
                 fitView
+                onlyRenderVisibleElements
                 onNodeClick={(_e, node) => {
                   setSelectedCycleId(null);
                   setSelectedNodeId(node.id);
@@ -718,15 +923,37 @@ function DependenciesWorkspace() {
                 }}
               >
                 <Background gap={16} size={1} />
-                <MiniMap pannable zoomable />
+                <MiniMap pannable zoomable className="!hidden sm:!block" />
               </ReactFlow>
+            )}
+
+            {/* Dependency Graph Legend */}
+            {!depQuery.isLoading && rfNodes.length > 0 && (
+              <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card/90 px-2.5 py-1.5 text-[11px] text-muted-foreground shadow-xs backdrop-blur-xs">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-0.5 w-4 bg-indigo-500 inline-block" />
+                  Depends on (outgoing)
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-0.5 w-4 bg-sky-500 inline-block" />
+                  Used by (incoming)
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-0.5 w-4 bg-red-500 inline-block" />
+                  Circular cycle
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-0.5 w-4 border-t-2 border-dashed border-slate-400 inline-block" />
+                  External package
+                </span>
+              </div>
             )}
           </div>
         </Card>
 
         {/* Right Side Details Panel: Node Inspector OR Selected Cycle Details */}
         {selectedCycle ? (
-          <Card className="lg:col-span-4 h-[480px] flex flex-col py-0 overflow-hidden border-red-500/40">
+          <Card className="lg:col-span-4 h-[380px] sm:h-[440px] lg:h-[520px] flex flex-col py-0 overflow-hidden min-h-0 border-red-500/40">
             <CardHeader className="border-b border-border px-4 py-3 shrink-0 bg-red-500/5">
               <div className="flex items-start justify-between gap-2">
                 <div>
@@ -782,6 +1009,12 @@ function DependenciesWorkspace() {
 
               <div>
                 <p className="font-semibold text-foreground mb-1">
+                  Why Circular Dependencies Matter
+                </p>
+                <p className="text-muted-foreground leading-relaxed mb-2">
+                  When modules import each other in a loop, neither can be understood, tested, or initialized independently. Breaking the cycle by extracting shared types or helpers into a lower-level module improves maintainability.
+                </p>
+                <p className="font-semibold text-foreground mb-1">
                   Potential Impact
                 </p>
                 <p className="text-muted-foreground leading-relaxed">
@@ -825,7 +1058,7 @@ function DependenciesWorkspace() {
           </Card>
         ) : (
           selectedNodeInfo && (
-            <Card className="lg:col-span-4 h-[480px] flex flex-col py-0 overflow-hidden">
+            <Card className="lg:col-span-4 h-[380px] sm:h-[440px] lg:h-[520px] flex flex-col py-0 overflow-hidden min-h-0">
               <CardHeader className="border-b border-border px-4 py-3 shrink-0">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -849,6 +1082,24 @@ function DependenciesWorkspace() {
               </CardHeader>
 
               <CardContent className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+                <div className="rounded-lg border border-border bg-muted/30 p-2.5 leading-relaxed text-muted-foreground">
+                  <span className="font-mono font-semibold text-foreground">
+                    {selectedNodeInfo.node.label}
+                  </span>{' '}
+                  {selectedNodeInfo.node.category === 'external'
+                    ? 'is an external package dependency.'
+                    : `is an internal ${selectedNodeInfo.node.language} ${selectedNodeInfo.node.nodeType}.`}{' '}
+                  It depends on{' '}
+                  <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                    {selectedNodeInfo.outgoing.length} outgoing
+                  </span>{' '}
+                  module(s) and is used by{' '}
+                  <span className="font-semibold text-sky-600 dark:text-sky-400">
+                    {selectedNodeInfo.incoming.length} incoming
+                  </span>{' '}
+                  dependent(s).
+                </div>
+
                 <div>
                   <p className="font-semibold text-foreground mb-1">Source Path</p>
                   <p className="rounded border border-border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] break-all">
@@ -857,11 +1108,14 @@ function DependenciesWorkspace() {
                 </div>
 
                 <div>
-                  <p className="font-semibold text-foreground mb-1.5">
-                    Outgoing Dependencies ({selectedNodeInfo.outgoing.length})
+                  <p className="font-semibold text-foreground mb-1.5 flex items-center justify-between">
+                    <span>Outgoing Dependencies ({selectedNodeInfo.outgoing.length})</span>
+                    <span className="text-[10px] font-normal text-indigo-600 dark:text-indigo-400">
+                      What this imports
+                    </span>
                   </p>
                   {selectedNodeInfo.outgoing.length === 0 ? (
-                    <p className="text-muted-foreground">No outgoing imports.</p>
+                    <p className="text-muted-foreground">No outgoing imports — leaf module.</p>
                   ) : (
                     <div className="space-y-1.5">
                       {selectedNodeInfo.outgoing.map((rel) => (
@@ -869,26 +1123,55 @@ function DependenciesWorkspace() {
                           key={rel.id}
                           type="button"
                           onClick={() => handleFocusNode(rel.targetModule)}
-                          className="flex w-full items-center justify-between rounded border border-border bg-background px-2.5 py-1.5 text-left hover:border-primary/50"
+                          className="block w-full rounded border border-indigo-500/25 bg-background px-2.5 py-1.5 text-left hover:border-primary/50 space-y-0.5"
                         >
-                          <span className="font-mono text-[11px] font-medium truncate">
-                            → {rel.targetModule}
-                          </span>
-                          <span className="text-[10px] font-mono text-muted-foreground ml-2 shrink-0">
-                            {rel.importSpecifiers[0]}
-                          </span>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] font-medium truncate">
+                              → {rel.targetModule}
+                            </span>
+                            <span className="text-[10px] font-mono text-muted-foreground shrink-0">
+                              {rel.category}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-muted-foreground truncate">
+                            Imports {rel.importSpecifiers.length > 0 ? rel.importSpecifiers.join(', ') : rel.targetModule}
+                            {rel.targetPath ? ` · ${rel.targetPath}` : ''}
+                          </p>
                         </button>
                       ))}
                     </div>
                   )}
                 </div>
 
+                {selectedNodeInfo.indirect.length > 0 && (
+                  <div>
+                    <p className="font-semibold text-foreground mb-1.5">
+                      Indirect Dependencies (2-hop · {selectedNodeInfo.indirect.length})
+                    </p>
+                    <div className="flex flex-wrap gap-1">
+                      {selectedNodeInfo.indirect.map((mod) => (
+                        <button
+                          key={mod}
+                          type="button"
+                          onClick={() => handleFocusNode(mod)}
+                          className="rounded border border-border bg-muted/40 px-2 py-0.5 font-mono text-[10px] text-muted-foreground hover:text-foreground"
+                        >
+                          {mod}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div>
-                  <p className="font-semibold text-foreground mb-1.5">
-                    Incoming Dependents ({selectedNodeInfo.incoming.length})
+                  <p className="font-semibold text-foreground mb-1.5 flex items-center justify-between">
+                    <span>Incoming Dependents ({selectedNodeInfo.incoming.length})</span>
+                    <span className="text-[10px] font-normal text-sky-600 dark:text-sky-400">
+                      What imports this
+                    </span>
                   </p>
                   {selectedNodeInfo.incoming.length === 0 ? (
-                    <p className="text-muted-foreground">No incoming dependents.</p>
+                    <p className="text-muted-foreground">No incoming dependents — top-level or standalone.</p>
                   ) : (
                     <div className="space-y-1.5">
                       {selectedNodeInfo.incoming.map((rel) => (
@@ -896,13 +1179,13 @@ function DependenciesWorkspace() {
                           key={rel.id}
                           type="button"
                           onClick={() => handleFocusNode(rel.sourceModule)}
-                          className="flex w-full items-center justify-between rounded border border-border bg-background px-2.5 py-1.5 text-left hover:border-primary/50"
+                          className="flex w-full items-center justify-between rounded border border-sky-500/25 bg-background px-2.5 py-1.5 text-left hover:border-primary/50"
                         >
                           <span className="font-mono text-[11px] font-medium truncate">
                             ← {rel.sourceModule}
                           </span>
                           <span className="text-[10px] font-mono text-muted-foreground ml-2 shrink-0">
-                            {rel.importSpecifiers[0]}
+                            {rel.importSpecifiers[0] || rel.sourcePath}
                           </span>
                         </button>
                       ))}
@@ -925,13 +1208,14 @@ function DependenciesWorkspace() {
           )
         )}
       </div>
+      )}
 
       {/* Circular Dependency Detection Section */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
             <AlertTriangle className="size-4 text-destructive" />
-            Circular Dependency Detection (Sample Records)
+            Circular Dependency Detection
           </CardTitle>
           <CardDescription>
             Click any cycle card below to highlight its nodes and edges in red on the
@@ -941,6 +1225,11 @@ function DependenciesWorkspace() {
         <CardContent className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {depQuery.isLoading ? (
             <Skeleton className="h-36 w-full lg:col-span-2" />
+          ) : (data?.cycles.length ?? 0) === 0 ? (
+            <div className="lg:col-span-2 flex items-center gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-4 py-3 text-xs text-emerald-700 dark:text-emerald-300">
+              <CheckCircle2 className="size-4 shrink-0" />
+              <span>No circular import cycles detected in this repository.</span>
+            </div>
           ) : (
             data?.cycles.map((cycle) => {
               const sev = SEVERITY_BADGE[cycle.severity];

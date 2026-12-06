@@ -257,10 +257,14 @@ class GitHubService:
         branch: Optional[str] = None,
         limit: int = 20,
         access_token: Optional[str] = None,
+        page: int = 1,
     ) -> List[Dict[str, Any]]:
-        """Lists recent commits for a repository/branch via GitHub REST API."""
+        """Lists recent commits for a repository/branch via GitHub REST API with pagination."""
         url = f"{cls.GITHUB_API_BASE}/repos/{owner}/{repo}/commits"
-        params: Dict[str, Any] = {"per_page": min(limit, 100)}
+        params: Dict[str, Any] = {
+            "per_page": min(max(1, limit), 100),
+            "page": max(1, page),
+        }
         if branch:
             params["sha"] = branch
         headers = cls._get_headers(access_token)
@@ -383,10 +387,56 @@ class GitHubService:
                     }
                 elif res.status_code == 404:
                     raise NotFoundException(f"Comparison {base_sha}...{target_sha} not found in {owner}/{repo}")
+                elif res.status_code in (401, 403):
+                    if "rate limit" in res.text.lower() or res.headers.get("X-RateLimit-Remaining") == "0":
+                        from app.core.exceptions import AppException
+                        raise AppException(
+                            "GitHub API rate limit exceeded. Connect a GitHub account in Settings or retry later.",
+                            status_code=429,
+                            code="GITHUB_RATE_LIMITED",
+                        )
+                    raise ForbiddenException("Unauthorized to compare commits on GitHub.")
         except Exception as e:
-            if isinstance(e, NotFoundException):
+            if isinstance(e, (NotFoundException, ForbiddenException)) or getattr(e, "code", None) == "GITHUB_RATE_LIMITED":
                 raise
             logger.warning("Failed to compare GitHub commits: %s", e)
         return {"status": "unknown", "ahead_by": 0, "behind_by": 0, "total_commits": 0, "files": []}
+
+    @classmethod
+    async def get_raw_file_content(
+        cls,
+        owner: str,
+        repo: str,
+        file_path: str,
+        ref: Optional[str] = None,
+        access_token: Optional[str] = None,
+        max_bytes: int = 512 * 1024,
+    ) -> Optional[bytes]:
+        """Fetches raw file bytes for a single repository file from the GitHub Contents API."""
+        clean_path = file_path.replace("\\", "/").lstrip("/")
+        if not clean_path:
+            return None
+        url = f"{cls.GITHUB_API_BASE}/repos/{owner}/{repo}/contents/{clean_path}"
+        headers = cls._get_headers(access_token)
+        headers["Accept"] = "application/vnd.github.raw+json"
+        params: Dict[str, str] = {}
+        if ref:
+            params["ref"] = ref
+
+        try:
+            async with httpx.AsyncClient(follow_redirects=True, timeout=15.0) as client:
+                res = await client.get(url, headers=headers, params=params)
+                if res.status_code == 200:
+                    return res.content[: max_bytes + 1]
+                logger.warning(
+                    "GitHub raw file fetch returned status %s for %s/%s:%s",
+                    res.status_code,
+                    owner,
+                    repo,
+                    clean_path,
+                )
+        except Exception as e:
+            logger.warning("Failed to fetch raw file %s from GitHub: %s", clean_path, e)
+        return None
 
 

@@ -7,8 +7,14 @@ import type {
 import { apiFetch } from './client';
 
 export class ApiUpdatesService implements UpdatesService {
-  async getRepositoryUpdates(repositoryId: string): Promise<RepositoryUpdatesData> {
-    const res = await apiFetch(`/repositories/${repositoryId}/updates/history`);
+  async getRepositoryUpdates(
+    repositoryId: string,
+    page = 1,
+    perPage = 20
+  ): Promise<RepositoryUpdatesData> {
+    const res = await apiFetch(
+      `/repositories/${repositoryId}/updates/history?page=${page}&per_page=${perPage}`
+    );
 
     if (!res.ok) {
       if (res.status === 404) {
@@ -18,6 +24,9 @@ export class ApiUpdatesService implements UpdatesService {
           latestRemoteSha: 'latest',
           hasPendingUpdates: false,
           totalRuns: 0,
+          commitHistoryPage: page,
+          commitHistoryPerPage: perPage,
+          hasMoreCommits: false,
           commits: [],
           activeRunDetail: null,
         };
@@ -27,28 +36,78 @@ export class ApiUpdatesService implements UpdatesService {
 
     const raw = await res.json();
     const commits: CommitUpdateRecord[] = [];
+    const seenShas = new Set<string>();
+    const commitUrlBySha = new Map<string, string>();
 
-    for (const run of raw.update_runs || []) {
-      const target = run.target_version;
+    for (const c of raw.commit_history || []) {
+      if (c.sha && c.html_url) {
+        commitUrlBySha.set(c.sha, c.html_url);
+      }
+    }
+
+    if (page === 1) {
+      for (const run of raw.update_runs || []) {
+        const target = run.target_version;
+        const sha = run.target_commit_sha || target?.commit_sha || run.id;
+        seenShas.add(sha);
+        commits.push({
+          runId: run.id,
+          updateType: 'analyzed_run',
+          sha,
+          shortSha: sha.slice(0, 7),
+          message: target?.commit_message || `Update analysis run ${run.id.slice(0, 8)}`,
+          author: target?.author_name || 'RepoMind Analysis',
+          timestamp: target?.commit_timestamp || run.analyzed_at || run.created_at,
+          htmlUrl: commitUrlBySha.get(sha) ?? null,
+          analysisStatus:
+            run.status === 'completed'
+              ? 'completed'
+              : run.status === 'failed'
+                ? 'failed'
+                : 'pending',
+          impactSummary: `${run.total_files_changed} files changed, ${run.total_symbols_changed} symbols analyzed (+${run.total_additions}/-${run.total_deletions})`,
+          changedFiles: [],
+        });
+      }
+    }
+
+    for (const c of raw.commit_history || []) {
+      const sha = c.sha;
+      if (!sha || seenShas.has(sha)) continue;
+      seenShas.add(sha);
       commits.push({
-        sha: run.target_commit_sha || target?.commit_sha || run.id,
-        shortSha: (run.target_commit_sha || target?.commit_sha || run.id).slice(0, 7),
-        message: target?.commit_message || `Update analysis run ${run.id.slice(0, 8)}`,
-        author: target?.author_name || 'Author',
-        timestamp: target?.commit_timestamp || run.analyzed_at || run.created_at,
-        analysisStatus: run.status === 'completed' ? 'completed' : run.status === 'failed' ? 'failed' : 'pending',
-        impactSummary: `${run.total_files_changed} files changed, ${run.total_symbols_changed} symbols analyzed (+${run.total_additions}/-${run.total_deletions})`,
+        runId: c.analyzed_run_id || undefined,
+        updateType: c.analyzed_run_id ? 'analyzed_run' : 'github_commit',
+        sha,
+        shortSha: c.short_sha || sha.slice(0, 7),
+        message: c.message || 'Commit message unavailable',
+        author: c.author_name || 'GitHub Author',
+        timestamp: c.author_date || new Date().toISOString(),
+        htmlUrl: c.html_url ?? null,
+        analysisStatus: c.analyzed_run_id ? 'completed' : 'pending',
+        impactSummary: c.analyzed_run_id
+          ? 'Analyzed update run'
+          : 'GitHub commit (click Analyze to inspect AST diff & blast radius)',
         changedFiles: [],
       });
     }
 
+    commits.sort((a, b) => {
+      const ta = Date.parse(a.timestamp || '') || 0;
+      const tb = Date.parse(b.timestamp || '') || 0;
+      return tb - ta;
+    });
+
     // Fetch the latest run detail if available
     let activeRunDetail: UpdateRunDetail | null = null;
-    if (raw.update_runs && raw.update_runs.length > 0) {
+    if (page === 1 && raw.update_runs && raw.update_runs.length > 0) {
       try {
         activeRunDetail = await this.getUpdateRunDetail(repositoryId, raw.update_runs[0].id);
         if (activeRunDetail && commits.length > 0) {
-          commits[0].changedFiles = activeRunDetail.fileChanges;
+          const matching = commits.find((c) => c.runId === activeRunDetail?.id);
+          if (matching) {
+            matching.changedFiles = activeRunDetail.fileChanges;
+          }
         }
       } catch {
         // ignore
@@ -60,23 +119,39 @@ export class ApiUpdatesService implements UpdatesService {
       currentAnalyzedSha: raw.current_commit_sha || (commits[0]?.shortSha ?? 'main'),
       latestRemoteSha: raw.latest_remote_sha || (commits[0]?.shortSha ?? 'main'),
       hasPendingUpdates: raw.has_pending_updates ?? false,
+      remoteCheckFailed: raw.remote_check_failed ?? false,
+      remoteCheckError: raw.remote_check_error ?? null,
       totalRuns: raw.total_runs ?? commits.length,
+      commitHistoryPage: raw.commit_history_page ?? page,
+      commitHistoryPerPage: raw.commit_history_per_page ?? perPage,
+      hasMoreCommits: raw.has_more_commits ?? false,
       commits,
       activeRunDetail,
     };
   }
 
-  async triggerIncrementalReindex(repositoryId: string): Promise<RepositoryUpdatesData> {
+  async triggerIncrementalReindex(
+    repositoryId: string,
+    targetCommitSha?: string
+  ): Promise<RepositoryUpdatesData> {
     const res = await apiFetch(`/repositories/${repositoryId}/updates/analyze`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ include_ai_summary: true }),
+      body: JSON.stringify({
+        include_ai_summary: true,
+        ...(targetCommitSha ? { target_commit_sha: targetCommitSha } : {}),
+      }),
     });
 
     if (!res.ok) {
-      throw new Error(`Failed to trigger incremental analysis: ${res.statusText}`);
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          `Failed to trigger incremental analysis: ${res.statusText}`
+      );
     }
 
     return this.getRepositoryUpdates(repositoryId);
@@ -159,7 +234,12 @@ export class ApiUpdatesService implements UpdatesService {
     });
 
     if (!res.ok) {
-      throw new Error('Failed to generate AI change explanation');
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          'Failed to generate AI change explanation'
+      );
     }
 
     const data = await res.json();

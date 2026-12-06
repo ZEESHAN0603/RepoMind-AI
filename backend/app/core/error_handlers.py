@@ -5,6 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.ai.exceptions import AIProviderError, ProviderErrorCategory
 from app.core.exceptions import AppException
 from app.core.logging import logger
 
@@ -71,6 +72,41 @@ def register_exception_handlers(app: FastAPI) -> None:
                     "code": f"HTTP_{exc.status_code}",
                     "message": str(exc.detail),
                     "details": None,
+                },
+                "request_id": req_id,
+            },
+        )
+
+    @app.exception_handler(AIProviderError)
+    async def ai_provider_exception_handler(request: Request, exc: AIProviderError) -> JSONResponse:
+        req_id = get_request_id(request)
+        status_map = {
+            ProviderErrorCategory.AUTHENTICATION_ERROR: status.HTTP_502_BAD_GATEWAY,
+            ProviderErrorCategory.CONNECTION_ERROR: status.HTTP_503_SERVICE_UNAVAILABLE,
+            ProviderErrorCategory.TIMEOUT_ERROR: status.HTTP_504_GATEWAY_TIMEOUT,
+            ProviderErrorCategory.RATE_LIMITED: status.HTTP_429_TOO_MANY_REQUESTS,
+            ProviderErrorCategory.MODEL_NOT_FOUND: status.HTTP_502_BAD_GATEWAY,
+            ProviderErrorCategory.INVALID_RESPONSE: status.HTTP_502_BAD_GATEWAY,
+            ProviderErrorCategory.SERVER_ERROR: status.HTTP_502_BAD_GATEWAY,
+        }
+        http_status = exc.status_code if exc.category == ProviderErrorCategory.RATE_LIMITED else status_map.get(
+            exc.category, status.HTTP_502_BAD_GATEWAY
+        )
+        logger.warning(
+            "AIProviderError: category=%s provider=%s status=%s msg='%s' [req_id=%s]",
+            exc.category.value,
+            exc.provider,
+            http_status,
+            exc.message,
+            req_id,
+        )
+        return JSONResponse(
+            status_code=http_status,
+            content={
+                "error": {
+                    "code": exc.category.value,
+                    "message": exc.message,
+                    "details": {"provider": exc.provider, "recoverable": exc.is_recoverable},
                 },
                 "request_id": req_id,
             },

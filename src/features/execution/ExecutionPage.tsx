@@ -636,6 +636,9 @@ function ExecutionTracingWorkspace() {
             <h1 className="font-heading text-2xl font-bold tracking-tight mt-0.5">
               Execution Flow Tracing
             </h1>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Static call-graph analysis only (not live runtime execution): traces are built from AST call resolution. Verified steps are direct static matches; inferred steps are heuristic.
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -802,14 +805,24 @@ function ExecutionTracingWorkspace() {
 
       {workspaceQuery.isLoading ? (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <Skeleton className="h-[580px] lg:col-span-3" />
-          <Skeleton className="h-[580px] lg:col-span-6" />
-          <Skeleton className="h-[580px] lg:col-span-3" />
+          <Skeleton className="h-[320px] lg:h-[540px] lg:col-span-3" />
+          <Skeleton className="h-[380px] lg:h-[540px] lg:col-span-6" />
+          <Skeleton className="h-[320px] lg:h-[540px] lg:col-span-3" />
         </div>
+      ) : traces.length === 0 && functions.length === 0 ? (
+        <Card className="p-8">
+          <EmptyState
+            icon={<Workflow className="size-6" />}
+            title="No execution flows detected"
+            description="No functions, entry points, or call relationships have been extracted for this repository yet. Run static execution analysis to trace entry points and call chains."
+            actionLabel={isAnalyzing ? 'Analyzing...' : 'Analyze Execution Flows'}
+            onAction={handleTriggerAnalysis}
+          />
+        </Card>
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* Left Panel — Function Explorer */}
-          <Card className="lg:col-span-3 flex flex-col h-[580px] py-0">
+          <Card className="lg:col-span-3 flex flex-col h-[340px] sm:h-[400px] lg:h-[calc(100vh-19rem)] lg:min-h-[500px] py-0 overflow-hidden min-h-0">
             <CardHeader className="border-b border-border px-4 py-3 shrink-0">
               <CardTitle className="flex items-center justify-between text-sm font-semibold">
                 <span className="inline-flex items-center gap-1.5">
@@ -822,7 +835,7 @@ function ExecutionTracingWorkspace() {
               </CardTitle>
             </CardHeader>
 
-            <ScrollArea className="flex-1 p-2">
+            <ScrollArea className="flex-1 min-h-0 p-2">
               {groupedFunctions.length === 0 ? (
                 <div className="py-10 text-center text-xs text-muted-foreground">
                   No functions match &ldquo;{fnSearch}&rdquo;.
@@ -905,15 +918,20 @@ function ExecutionTracingWorkspace() {
           </Card>
 
           {/* Center Panel — Interactive Execution Graph or Step-by-Step */}
-          <Card className="lg:col-span-5 xl:col-span-6 flex flex-col h-[580px] py-0 overflow-hidden">
+          <Card className="lg:col-span-5 xl:col-span-6 flex flex-col h-[420px] sm:h-[500px] lg:h-[calc(100vh-19rem)] lg:min-h-[500px] py-0 overflow-hidden min-h-0">
             {viewMode === 'graph' ? (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3.5 py-2.5 shrink-0">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-foreground truncate">
-                      {activeTrace?.flow.title ?? 'Execution Graph'}
-                    </p>
-                    <p className="font-mono text-[11px] text-muted-foreground truncate">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-primary">
+                        Entry Point
+                      </span>
+                      <p className="text-xs font-semibold text-foreground truncate">
+                        {activeTrace?.flow.title ?? 'Execution Graph'}
+                      </p>
+                    </div>
+                    <p className="font-mono text-[11px] text-muted-foreground truncate mt-0.5">
                       {activeTrace?.flow.entryPoint}
                     </p>
                   </div>
@@ -1013,16 +1031,17 @@ function ExecutionTracingWorkspace() {
                       onEdgesChange={onEdgesChange}
                       colorMode={theme}
                       fitView
+                      onlyRenderVisibleElements
                       onNodeClick={(_e, node) => setSelectedNodeId(node.id)}
                       onPaneClick={() => setSelectedNodeId(null)}
                     >
                       <Background gap={18} size={1} />
-                      <MiniMap pannable zoomable />
+                      <MiniMap pannable zoomable className="!hidden sm:!block" />
                     </ReactFlow>
                   )}
 
                   {/* Legend Overlay */}
-                  <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card/95 px-3 py-1.5 text-[11px] text-muted-foreground backdrop-blur-xs">
+                  <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card/95 px-2.5 py-1.5 text-[11px] text-muted-foreground backdrop-blur-xs">
                     <span className="inline-flex items-center gap-1.5">
                       <span className="size-2 rounded-full bg-emerald-500" />
                       Verified
@@ -1041,62 +1060,95 @@ function ExecutionTracingWorkspace() {
             ) : (
               <>
                 <CardHeader className="border-b border-border px-4 py-3 shrink-0">
-                  <CardTitle className="text-sm font-semibold">
-                    Step-by-Step Execution Sequence · {activeTrace?.flow.title}
+                  <CardTitle className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                    <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-primary">
+                      Entry Point
+                    </span>
+                    <span className="truncate">
+                      Step-by-Step Sequence · {activeTrace?.flow.title}
+                    </span>
                   </CardTitle>
                 </CardHeader>
-                <ScrollArea className="flex-1 p-4">
-                  <div className="space-y-3">
-                    {activeTrace?.flow.steps.map((step) => {
-                      const active = step.nodeId === selectedNodeId;
-                      return (
-                        <button
-                          key={step.stepOrder}
-                          type="button"
-                          onClick={() => {
-                            setSelectedNodeId(step.nodeId);
-                          }}
-                          className={cn(
-                            'w-full rounded-lg border p-3.5 text-left transition-colors space-y-2',
-                            active
-                              ? 'border-primary bg-accent/40'
-                              : 'border-border bg-background hover:bg-muted/40'
-                          )}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="flex size-6 items-center justify-center rounded bg-primary/15 font-mono text-xs font-semibold text-primary tabular-nums">
-                                {String(step.stepOrder).padStart(2, '0')}
-                              </span>
-                              <span className="font-mono text-xs font-semibold text-foreground truncate">
-                                {step.functionName}
-                              </span>
+                <ScrollArea className="flex-1 min-h-0 p-4">
+                  {(!activeTrace?.flow.steps || activeTrace.flow.steps.length === 0) ? (
+                    <div className="p-6">
+                      <EmptyState
+                        icon={<ListOrdered className="size-5" />}
+                        title="No outgoing call steps detected"
+                        description="Static analysis found no outgoing calls from this entry point. Try another entry point or click Re-analyze Flow."
+                        actionLabel="Re-analyze Flow"
+                        onAction={handleTriggerAnalysis}
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {activeTrace.flow.steps.map((step) => {
+                        const active = step.nodeId === selectedNodeId;
+                        return (
+                          <div
+                            key={step.stepOrder}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => {
+                              if (step.nodeId) setSelectedNodeId(step.nodeId);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && step.nodeId) {
+                                setSelectedNodeId(step.nodeId);
+                              }
+                            }}
+                            className={cn(
+                              'w-full rounded-lg border p-3.5 text-left transition-colors space-y-2 cursor-pointer',
+                              active
+                                ? 'border-primary bg-accent/40'
+                                : 'border-border bg-background hover:bg-muted/40'
+                            )}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="flex size-6 items-center justify-center rounded bg-primary/15 font-mono text-xs font-semibold text-primary tabular-nums">
+                                  {String(step.stepOrder).padStart(2, '0')}
+                                </span>
+                                <span className="font-mono text-xs font-semibold text-foreground truncate">
+                                  {step.functionName || step.callee}
+                                </span>
+                              </div>
+                              <ConfidenceBadge confidence={step.status} />
                             </div>
-                            <ConfidenceBadge confidence={step.status} />
+                            <p className="text-xs text-muted-foreground">
+                              {step.description}
+                            </p>
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
+                              <span className="inline-flex items-center gap-1">
+                                {step.caller} <ArrowRight className="size-3" />{' '}
+                                {step.callee}
+                              </span>
+                              {step.filePath && (
+                                <Link
+                                  to={`${getRepositoryRoute(id, 'explorer')}?file=${encodeURIComponent(step.filePath)}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="inline-flex items-center gap-1 text-primary hover:underline"
+                                >
+                                  <span>
+                                    {step.filePath}
+                                    {step.lineNumber ? `:${step.lineNumber}` : ''}
+                                  </span>
+                                  <ExternalLink className="size-3" />
+                                </Link>
+                              )}
+                            </div>
                           </div>
-                          <p className="text-xs text-muted-foreground">
-                            {step.description}
-                          </p>
-                          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
-                            <span className="inline-flex items-center gap-1">
-                              {step.caller} <ArrowRight className="size-3" />{' '}
-                              {step.callee}
-                            </span>
-                            <span>
-                              {step.filePath}:{step.lineNumber}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </ScrollArea>
               </>
             )}
           </Card>
 
           {/* Right Panel — Execution Details */}
-          <Card className="lg:col-span-4 xl:col-span-3 flex flex-col h-[580px] py-0">
+          <Card className="lg:col-span-4 xl:col-span-3 flex flex-col h-[380px] sm:h-[440px] lg:h-[calc(100vh-19rem)] lg:min-h-[500px] py-0 overflow-hidden min-h-0">
             <CardHeader className="border-b border-border px-4 py-3 shrink-0">
               <div className="flex items-center justify-between gap-2">
                 <CardTitle className="text-sm font-semibold">
@@ -1125,14 +1177,14 @@ function ExecutionTracingWorkspace() {
               </div>
             </CardHeader>
 
-            <ScrollArea className="flex-1 p-4">
+            <ScrollArea className="flex-1 min-h-0 p-4">
               {!selectedDetails ? (
                 <div className="py-12 text-center text-xs text-muted-foreground">
                   Select a node in the execution graph or Function Explorer to inspect
                   parameters, callers, callees, and source preview.
                 </div>
               ) : (
-                <div className="space-y-4 text-xs">
+                <div className="space-y-4 text-xs min-w-0 max-w-full">
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -1151,6 +1203,30 @@ function ExecutionTracingWorkspace() {
                   <p className="leading-relaxed text-foreground">
                     {selectedDetails.description}
                   </p>
+
+                  {selectedDetails.status === 'unresolved' && (
+                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300 space-y-1">
+                      <p className="font-semibold inline-flex items-center gap-1.5">
+                        <AlertTriangle className="size-3.5 shrink-0" />
+                        Unresolved Static Path
+                      </p>
+                      <p className="leading-relaxed">
+                        Static AST analysis could not bind this call to a concrete definition in the repository (e.g., dynamic dispatch, callback, or unindexed target).
+                      </p>
+                    </div>
+                  )}
+
+                  {selectedDetails.nodeType === 'external' && (
+                    <div className="rounded-lg border border-border bg-muted/40 p-2.5 text-[11px] text-muted-foreground space-y-1">
+                      <p className="font-semibold text-foreground inline-flex items-center gap-1.5">
+                        <ExternalLink className="size-3.5 shrink-0 text-primary" />
+                        External Dependency Boundary
+                      </p>
+                      <p className="leading-relaxed">
+                        Execution leaves repository source code into a third-party or standard library module.
+                      </p>
+                    </div>
+                  )}
 
                   <div className="rounded-lg border border-border bg-muted/40 p-2.5 space-y-1.5 font-mono text-[11px]">
                     <div>
@@ -1239,13 +1315,15 @@ function ExecutionTracingWorkspace() {
                   )}
 
                   {/* Source Code Preview */}
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 min-w-0">
                     <p className="font-semibold text-foreground">
                       Source Code Preview
                     </p>
-                    <pre className="overflow-x-auto rounded-lg border border-border bg-muted/60 p-3 font-mono text-[11px] leading-relaxed text-foreground">
-                      <code>{selectedDetails.codeSnippet}</code>
-                    </pre>
+                    <div className="w-full overflow-x-auto rounded-lg border border-border bg-muted/60">
+                      <pre className="p-3 font-mono text-[11px] leading-relaxed text-foreground whitespace-pre">
+                        <code>{selectedDetails.codeSnippet}</code>
+                      </pre>
+                    </div>
                   </div>
 
                   <Button asChild size="sm" className="w-full">

@@ -107,22 +107,40 @@ class ExecutionFlowService:
         )
 
         calls_to_save: List[CodeCall] = []
+        parsed_any_source = False
 
-        # 3. Parse files on disk for calls
+        # Preload CodeChunks grouped by file_id as fallback if ephemeral workspace is absent
+        chunks_by_file: Dict[str, List[str]] = defaultdict(list)
+        if not workspace_path.exists():
+            from app.models.code_chunk import CodeChunk
+            chunk_stmt = (
+                select(CodeChunk)
+                .where(CodeChunk.repository_id == repository_id)
+                .order_by(CodeChunk.chunk_index.asc())
+            )
+            chunk_res = await session.execute(chunk_stmt)
+            for ch in chunk_res.scalars().all():
+                if ch.file_id and ch.content:
+                    chunks_by_file[ch.file_id].append(ch.content)
+
+        # 3. Parse files on disk (or fallback chunks) for calls
         for f in source_files:
-            if not workspace_path.exists():
-                continue
-            disk_path = workspace_path / f.path
-            if not disk_path.is_file():
+            code_content: Optional[str] = None
+            if workspace_path.exists():
+                disk_path = workspace_path / f.path
+                if disk_path.is_file():
+                    try:
+                        with open(disk_path, "r", encoding="utf-8", errors="replace") as fh:
+                            code_content = fh.read()
+                    except Exception as e:
+                        logger.warning("Could not read file %s for call extraction: %s", f.path, e)
+            elif f.id in chunks_by_file:
+                code_content = "\n".join(chunks_by_file[f.id])
+
+            if not code_content:
                 continue
 
-            try:
-                with open(disk_path, "r", encoding="utf-8", errors="replace") as fh:
-                    code_content = fh.read()
-            except Exception as e:
-                logger.warning("Could not read file %s for call extraction: %s", f.path, e)
-                continue
-
+            parsed_any_source = True
             parser = ParserRegistry.get_parser(language=f.language, file_path=f.path)
             parse_res: FileParseResult = parser.parse_source(code_content, file_path=f.path)
 
@@ -179,12 +197,15 @@ class ExecutionFlowService:
                 )
             )
 
-        # 5. Persist calls and entry points
-        await exec_repo.delete_calls_by_repo(repository_id)
-        await exec_repo.delete_entry_points_by_repo(repository_id)
+        # 5. Persist calls and entry points (preserve existing calls if no source could be parsed)
+        if parsed_any_source:
+            await exec_repo.delete_calls_by_repo(repository_id)
+            if calls_to_save:
+                await exec_repo.save_calls_batch(calls_to_save)
+        else:
+            calls_to_save = await exec_repo.list_calls_by_repo(repository_id)
 
-        if calls_to_save:
-            await exec_repo.save_calls_batch(calls_to_save)
+        await exec_repo.delete_entry_points_by_repo(repository_id)
         if entry_points_to_save:
             await exec_repo.save_entry_points_batch(entry_points_to_save)
 

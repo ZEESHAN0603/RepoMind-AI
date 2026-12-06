@@ -21,14 +21,19 @@ class DocumentationRepository:
         doc_type: str,
         include_versions: bool = False,
     ) -> Optional[RepositoryDocument]:
-        query = select(RepositoryDocument).where(
-            RepositoryDocument.repository_id == repository_id,
-            RepositoryDocument.doc_type == doc_type,
+        query = (
+            select(RepositoryDocument)
+            .where(
+                RepositoryDocument.repository_id == repository_id,
+                RepositoryDocument.doc_type == doc_type,
+            )
+            .order_by(RepositoryDocument.version_number.desc())
+            .limit(1)
         )
         if include_versions:
             query = query.options(selectinload(RepositoryDocument.versions))
         result = await self.session.execute(query)
-        return result.scalar_one_or_none()
+        return result.scalars().first()
 
     async def get_document_by_id(
         self,

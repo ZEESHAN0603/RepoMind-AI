@@ -79,12 +79,17 @@ export interface UpdateRunDetail {
   impactRecords: ImpactRecordItem[];
 }
 
+export type UpdateEntryType = 'analyzed_run' | 'github_commit';
+
 export interface CommitUpdateRecord {
+  runId?: string;
+  updateType?: UpdateEntryType;
   sha: string;
   shortSha: string;
   message: string;
   author: string;
   timestamp: string;
+  htmlUrl?: string | null;
   analysisStatus: AnalysisStatus;
   impactSummary: string;
   changedFiles: CommitDiffFile[];
@@ -95,7 +100,12 @@ export interface RepositoryUpdatesData {
   currentAnalyzedSha: string;
   latestRemoteSha: string;
   hasPendingUpdates: boolean;
+  remoteCheckFailed?: boolean;
+  remoteCheckError?: string | null;
   totalRuns?: number;
+  commitHistoryPage?: number;
+  commitHistoryPerPage?: number;
+  hasMoreCommits?: boolean;
   commits: CommitUpdateRecord[];
   activeRunDetail?: UpdateRunDetail | null;
 }

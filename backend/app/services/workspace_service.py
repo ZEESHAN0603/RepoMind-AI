@@ -34,6 +34,23 @@ class WorkspaceService:
         except ValueError:
             raise BadRequestException("Invalid repository workspace path")
 
+        if not ws_path.exists():
+            # Check sibling storage root (e.g. repo root ./storage vs backend/storage)
+            alt_roots = [
+                (Path.cwd() / "backend" / "storage" / "workspaces").resolve(),
+                (Path.cwd().parent / "storage" / "workspaces").resolve(),
+            ]
+            for alt_root in alt_roots:
+                if alt_root == self.workspaces_root:
+                    continue
+                alt_path = (alt_root / safe_user / safe_repo).resolve()
+                try:
+                    alt_path.relative_to(alt_root)
+                except ValueError:
+                    continue
+                if alt_path.exists():
+                    return alt_path
+
         return ws_path
 
     def prepare_repository_workspace(self, user_id: str, repository_id: str, clean: bool = True) -> Path:

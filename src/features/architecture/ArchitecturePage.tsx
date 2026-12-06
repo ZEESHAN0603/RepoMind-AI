@@ -14,13 +14,15 @@ import {
   useReactFlow,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowRight,
   Bot,
   Box,
   Cpu,
   Database,
   ExternalLink,
+  FileCode2,
   Focus,
   Globe,
   Layers,
@@ -30,6 +32,7 @@ import {
   Minimize2,
   Monitor,
   Network,
+  RefreshCw,
   RotateCcw,
   Search,
   Server,
@@ -90,69 +93,109 @@ const ALL_CATEGORIES: ArchNodeCategory[] = [
 
 const CATEGORY_META: Record<
   ArchNodeCategory,
-  { label: string; border: string; badge: string; icon: typeof Box }
+  { label: string; border: string; badge: string; icon: typeof Box; summary: string; column: number }
 > = {
   frontend: {
     label: 'Frontend',
     border: 'border-sky-500/45',
     badge: 'text-sky-600 dark:text-sky-400',
     icon: Monitor,
-  },
-  backend: {
-    label: 'Backend',
-    border: 'border-indigo-500/45',
-    badge: 'text-indigo-600 dark:text-indigo-400',
-    icon: Server,
+    summary: 'User interface pages, components, state stores, and browser API clients.',
+    column: 0,
   },
   api: {
     label: 'API',
     border: 'border-violet-500/45',
     badge: 'text-violet-600 dark:text-violet-400',
     icon: Globe,
-  },
-  database: {
-    label: 'Database',
-    border: 'border-amber-500/45',
-    badge: 'text-amber-600 dark:text-amber-400',
-    icon: Database,
+    summary: 'HTTP route handlers, REST endpoints, and request/response controllers.',
+    column: 1,
   },
   authentication: {
     label: 'Auth',
     border: 'border-emerald-500/45',
     badge: 'text-emerald-600 dark:text-emerald-400',
     icon: ShieldCheck,
+    summary: 'Authentication, JWT validation, permissions, and security middleware.',
+    column: 2,
   },
-  external: {
-    label: 'External',
-    border: 'border-rose-500/45 border-dashed',
-    badge: 'text-rose-600 dark:text-rose-400',
-    icon: ExternalLink,
-  },
-  internal: {
-    label: 'Internal',
-    border: 'border-cyan-500/45',
-    badge: 'text-cyan-600 dark:text-cyan-400',
-    icon: Layers,
-  },
-  utility: {
-    label: 'Utility',
-    border: 'border-slate-500/45',
-    badge: 'text-slate-600 dark:text-slate-400',
-    icon: Wrench,
+  backend: {
+    label: 'Backend',
+    border: 'border-indigo-500/45',
+    badge: 'text-indigo-600 dark:text-indigo-400',
+    icon: Server,
+    summary: 'Core domain services, business logic, and data access repositories.',
+    column: 2,
   },
   ai: {
     label: 'AI Service',
     border: 'border-fuchsia-500/45',
     badge: 'text-fuchsia-600 dark:text-fuchsia-400',
     icon: Bot,
+    summary: 'LLM providers, embeddings, RAG retrieval, and prompt orchestration.',
+    column: 3,
   },
   worker: {
     label: 'Worker',
     border: 'border-orange-500/45',
     badge: 'text-orange-600 dark:text-orange-400',
     icon: Cpu,
+    summary: 'Background ingestion jobs, task processors, and scheduled pipelines.',
+    column: 3,
+  },
+  database: {
+    label: 'Database',
+    border: 'border-amber-500/45',
+    badge: 'text-amber-600 dark:text-amber-400',
+    icon: Database,
+    summary: 'Database models, ORM entities, schemas, and migration definitions.',
+    column: 4,
+  },
+  utility: {
+    label: 'Utility',
+    border: 'border-slate-500/45',
+    badge: 'text-slate-600 dark:text-slate-400',
+    icon: Wrench,
+    summary: 'Shared helpers, formatters, constants, and type definitions.',
+    column: 4,
+  },
+  internal: {
+    label: 'Internal',
+    border: 'border-cyan-500/45',
+    badge: 'text-cyan-600 dark:text-cyan-400',
+    icon: Layers,
+    summary: 'General internal repository modules and configuration files.',
+    column: 2,
+  },
+  external: {
+    label: 'External',
+    border: 'border-rose-500/45 border-dashed',
+    badge: 'text-rose-600 dark:text-rose-400',
+    icon: ExternalLink,
+    summary: 'Third-party libraries, SDKs, and external API integrations.',
+    column: 5,
   },
 };
+
+function explainEdgeInPlainLanguage(
+  sourceLabel: string,
+  targetLabel: string,
+  edgeLabel: string,
+  confidence: GroundingConfidence
+): string {
+  const lower = edgeLabel.toLowerCase();
+  const basis =
+    confidence === 'verified'
+      ? 'Verified from static import analysis.'
+      : 'Inferred from route or naming conventions.';
+  if (lower.includes('api')) {
+    return `${sourceLabel} communicates with ${targetLabel} (${edgeLabel}). ${basis}`;
+  }
+  if (lower.includes('uses') || lower.includes('external')) {
+    return `${sourceLabel} depends on external package ${targetLabel}. ${basis}`;
+  }
+  return `${sourceLabel} imports code from ${targetLabel}. ${basis}`;
+}
 
 const VIEW_MODES: { id: ArchitectureViewMode; label: string }[] = [
   { id: 'system', label: 'System Overview' },
@@ -216,10 +259,12 @@ const nodeTypes = {
 
 function ArchitectureWorkspace() {
   const { id = 'repo-cloud-gateway' } = useParams<{ id: string }>();
+  const queryClient = useQueryClient();
   const theme = useThemeStore((state) => state.theme);
   const { zoomIn, zoomOut, fitView, setCenter } = useReactFlow();
 
   const [viewMode, setViewMode] = useState<ArchitectureViewMode>('system');
+  const [granularity, setGranularity] = useState<'subsystem' | 'files'>('subsystem');
   const [search, setSearch] = useState('');
   const [hiddenCategories, setHiddenCategories] = useState<Set<ArchNodeCategory>>(
     new Set()
@@ -237,6 +282,14 @@ function ArchitectureWorkspace() {
   const graphQuery = useQuery({
     queryKey: ['architecture-graph', id],
     queryFn: () => architectureService.getArchitectureGraph(id),
+  });
+
+  const refreshMutation = useMutation({
+    mutationFn: () => architectureService.getArchitectureGraph(id, true),
+    onSuccess: (fresh) => {
+      queryClient.setQueryData(['architecture-graph', id], fresh);
+      setTimeout(() => fitView({ duration: 280, padding: 0.18 }), 80);
+    },
   });
 
   const activeViewPayload = useMemo(() => {
@@ -286,6 +339,21 @@ function ArchitectureWorkspace() {
     [filteredRawNodes]
   );
 
+  const effectiveGranularity =
+    granularity === 'subsystem' && viewMode === 'system' && filteredRawNodes.length > 6
+      ? 'subsystem'
+      : 'files';
+
+  const subsystemBuckets = useMemo(() => {
+    const map = new Map<ArchNodeCategory, ArchitectureNodeData[]>();
+    for (const n of filteredRawNodes) {
+      const list = map.get(n.category) ?? [];
+      list.push(n);
+      map.set(n.category, list);
+    }
+    return map;
+  }, [filteredRawNodes]);
+
   const computedGraph = useMemo(() => {
     const rawEdges = (activeViewPayload?.edges ?? []).filter((e) => {
       if (!visibleNodeIds.has(e.source) || !visibleNodeIds.has(e.target)) {
@@ -297,6 +365,145 @@ function ArchitectureWorkspace() {
       return true;
     });
 
+    if (effectiveGranularity === 'subsystem') {
+      const nodeCategoryMap = new Map(filteredRawNodes.map((n) => [n.id, n.category]));
+      const colBuckets = new Map<number, ArchNodeCategory[]>();
+      for (const cat of subsystemBuckets.keys()) {
+        const col = CATEGORY_META[cat]?.column ?? 2;
+        const list = colBuckets.get(col) ?? [];
+        list.push(cat);
+        colBuckets.set(col, list);
+      }
+
+      const subNodes: ArchitectureNodeData[] = [];
+      for (const [col, cats] of colBuckets.entries()) {
+        cats.forEach((cat, idx) => {
+          const members = subsystemBuckets.get(cat) ?? [];
+          const meta = CATEGORY_META[cat];
+          const allExports = Array.from(
+            new Set(members.flatMap((m) => m.exports))
+          ).slice(0, 8);
+          subNodes.push({
+            id: `subsystem:${cat}`,
+            label: `${meta.label} (${members.length})`,
+            category: cat,
+            group: `${members.length} module${members.length === 1 ? '' : 's'}`,
+            filePath: members[0]?.filePath ?? '',
+            description: meta.summary,
+            exports: allExports,
+            confidence: members.some((m) => m.confidence === 'verified')
+              ? 'verified'
+              : 'inferred',
+            position: { x: 50 + col * 320, y: 60 + idx * 185 },
+          });
+        });
+      }
+
+      const aggEdgesMap = new Map<
+        string,
+        {
+          id: string;
+          source: string;
+          target: string;
+          count: number;
+          verified: number;
+          inferred: number;
+          sampleLabels: Set<string>;
+        }
+      >();
+
+      for (const e of rawEdges) {
+        const sCat = nodeCategoryMap.get(e.source);
+        const tCat = nodeCategoryMap.get(e.target);
+        if (!sCat || !tCat || sCat === tCat) continue;
+        const srcId = `subsystem:${sCat}`;
+        const tgtId = `subsystem:${tCat}`;
+        const key = `${srcId}->${tgtId}`;
+        const existing = aggEdgesMap.get(key) ?? {
+          id: `subedge:${key}`,
+          source: srcId,
+          target: tgtId,
+          count: 0,
+          verified: 0,
+          inferred: 0,
+          sampleLabels: new Set<string>(),
+        };
+        existing.count += 1;
+        if (e.confidence === 'verified') existing.verified += 1;
+        else existing.inferred += 1;
+        existing.sampleLabels.add(e.label);
+        aggEdgesMap.set(key, existing);
+      }
+
+      const aggEdgesList = Array.from(aggEdgesMap.values());
+      const connectedNodeIds = new Set<string>();
+      if (selectedNodeId) {
+        for (const e of aggEdgesList) {
+          if (e.source === selectedNodeId) connectedNodeIds.add(e.target);
+          if (e.target === selectedNodeId) connectedNodeIds.add(e.source);
+        }
+      }
+
+      const nodes: CustomArchNode[] = subNodes.map((node) => {
+        const isSelected = node.id === selectedNodeId;
+        const isConnected = connectedNodeIds.has(node.id);
+        const isDimmed = selectedNodeId !== null && !isSelected && !isConnected;
+        return {
+          id: node.id,
+          type: 'archNode',
+          position: node.position,
+          selected: isSelected,
+          data: { ...node, isConnected, isDimmed },
+        };
+      });
+
+      const edges: Edge[] = aggEdgesList.map((edge) => {
+        const isConnected =
+          selectedNodeId !== null &&
+          (edge.source === selectedNodeId || edge.target === selectedNodeId);
+        const isDimmed = selectedNodeId !== null && !isConnected;
+        const conf: GroundingConfidence = edge.verified > 0 ? 'verified' : 'inferred';
+        const color = isConnected
+          ? '#6366f1'
+          : conf === 'inferred'
+            ? '#d97706'
+            : '#64748b';
+
+        return {
+          id: edge.id,
+          source: edge.source,
+          target: edge.target,
+          label: showEdgeLabels
+            ? `${edge.count} ${edge.count === 1 ? 'link' : 'links'}`
+            : undefined,
+          animated: isConnected,
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            width: 18,
+            height: 18,
+            color,
+          },
+          style: {
+            stroke: color,
+            strokeWidth: isConnected ? 2.8 : Math.min(3.2, 1.5 + edge.count * 0.2),
+            strokeDasharray: conf === 'inferred' ? '5 4' : undefined,
+            opacity: isDimmed ? 0.2 : 1,
+          },
+          labelStyle: {
+            fontSize: 11,
+            fontFamily: 'JetBrains Mono, monospace',
+            fill: theme === 'dark' ? '#cbd5e1' : '#334155',
+          },
+          labelBgStyle: {
+            fill: theme === 'dark' ? '#121620' : '#ffffff',
+            fillOpacity: 0.92,
+          },
+        };
+      });
+
+      return { nodes, edges };
+    }
+
     const connectedNodeIds = new Set<string>();
     if (selectedNodeId) {
       for (const e of rawEdges) {
@@ -305,16 +512,38 @@ function ArchitectureWorkspace() {
       }
     }
 
+    const colCounters = new Map<number, number>();
+    const hasOverlap = (() => {
+      for (let i = 0; i < filteredRawNodes.length; i++) {
+        for (let j = i + 1; j < filteredRawNodes.length; j++) {
+          const a = filteredRawNodes[i].position;
+          const b = filteredRawNodes[j].position;
+          if (Math.abs(a.x - b.x) < 220 && Math.abs(a.y - b.y) < 110) {
+            return true;
+          }
+        }
+      }
+      return false;
+    })();
+
     const nodes: CustomArchNode[] = filteredRawNodes.map((node) => {
       const isSelected = node.id === selectedNodeId;
       const isConnected = connectedNodeIds.has(node.id);
       const isDimmed =
         selectedNodeId !== null && !isSelected && !isConnected;
 
+      let pos = node.position;
+      if (hasOverlap) {
+        const col = CATEGORY_META[node.category]?.column ?? 2;
+        const row = colCounters.get(col) ?? 0;
+        colCounters.set(col, row + 1);
+        pos = { x: 50 + col * 310, y: 60 + row * 155 };
+      }
+
       return {
         id: node.id,
         type: 'archNode',
-        position: node.position,
+        position: pos,
         selected: isSelected,
         data: {
           ...node,
@@ -375,6 +604,8 @@ function ArchitectureWorkspace() {
     selectedNodeId,
     showEdgeLabels,
     theme,
+    effectiveGranularity,
+    subsystemBuckets,
   ]);
 
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<CustomArchNode>([]);
@@ -396,6 +627,11 @@ function ArchitectureWorkspace() {
     setSelectedNodeId(null);
     setCollapsedGroups(new Set());
     setHiddenCategories(new Set());
+    if (nextView !== 'system') {
+      setGranularity('files');
+    } else {
+      setGranularity('subsystem');
+    }
     setTimeout(() => fitView({ duration: 280, padding: 0.18 }), 80);
   };
 
@@ -449,20 +685,49 @@ function ArchitectureWorkspace() {
     });
   };
 
-  const selectedNode = useMemo(
-    () => activeViewPayload?.nodes.find((n) => n.id === selectedNodeId) ?? null,
-    [activeViewPayload, selectedNodeId]
-  );
+  const selectedNode = useMemo(() => {
+    if (!selectedNodeId) return null;
+    const fromRf = computedGraph.nodes.find((n) => n.id === selectedNodeId);
+    if (fromRf) return fromRf.data;
+    return activeViewPayload?.nodes.find((n) => n.id === selectedNodeId) ?? null;
+  }, [computedGraph.nodes, activeViewPayload, selectedNodeId]);
+
+  const nodeLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const n of computedGraph.nodes) {
+      map.set(n.id, n.data.label);
+    }
+    for (const n of activeViewPayload?.nodes ?? []) {
+      if (!map.has(n.id)) map.set(n.id, n.label);
+    }
+    return map;
+  }, [computedGraph.nodes, activeViewPayload]);
 
   const connectedEdges = useMemo(() => {
-    if (!selectedNodeId || !activeViewPayload) {
+    if (!selectedNodeId) {
       return { incoming: [], outgoing: [] };
     }
     return {
-      incoming: activeViewPayload.edges.filter((e) => e.target === selectedNodeId),
-      outgoing: activeViewPayload.edges.filter((e) => e.source === selectedNodeId),
+      incoming: computedGraph.edges
+        .filter((e) => e.target === selectedNodeId)
+        .map((e) => ({
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          label: typeof e.label === 'string' ? e.label : 'links to',
+          confidence: (e.style?.strokeDasharray ? 'inferred' : 'verified') as GroundingConfidence,
+        })),
+      outgoing: computedGraph.edges
+        .filter((e) => e.source === selectedNodeId)
+        .map((e) => ({
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          label: typeof e.label === 'string' ? e.label : 'links to',
+          confidence: (e.style?.strokeDasharray ? 'inferred' : 'verified') as GroundingConfidence,
+        })),
     };
-  }, [selectedNodeId, activeViewPayload]);
+  }, [selectedNodeId, computedGraph.edges]);
 
   if (graphQuery.isError) {
     return (
@@ -510,7 +775,44 @@ function ArchitectureWorkspace() {
       <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3.5 surface-card">
         <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative w-full sm:w-64">
+            {viewMode === 'system' && filteredRawNodes.length > 6 && (
+              <div className="flex items-center rounded-md bg-muted p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGranularity('subsystem');
+                    setSelectedNodeId(null);
+                    setTimeout(() => fitView({ duration: 250, padding: 0.18 }), 60);
+                  }}
+                  className={cn(
+                    'rounded px-2.5 py-1 text-[11px] font-medium transition-colors',
+                    effectiveGranularity === 'subsystem'
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  Subsystem Map
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGranularity('files');
+                    setSelectedNodeId(null);
+                    setTimeout(() => fitView({ duration: 250, padding: 0.18 }), 60);
+                  }}
+                  className={cn(
+                    'rounded px-2.5 py-1 text-[11px] font-medium transition-colors',
+                    effectiveGranularity === 'files'
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  File Detail ({filteredRawNodes.length})
+                </button>
+              </div>
+            )}
+
+            <div className="relative w-full sm:w-56">
               <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={search}
@@ -519,6 +821,21 @@ function ArchitectureWorkspace() {
                 className="pl-8 h-8 text-xs"
               />
             </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => refreshMutation.mutate()}
+              disabled={refreshMutation.isPending}
+              className="h-8 text-xs"
+              title="Re-synthesize architecture graph from latest repository analysis"
+            >
+              <RefreshCw
+                className={cn('mr-1.5 size-3.5', refreshMutation.isPending && 'animate-spin')}
+              />
+              Rebuild
+            </Button>
 
             <Select
               value={confidenceFilter}
@@ -624,12 +941,12 @@ function ArchitectureWorkspace() {
         <div
           className={cn(
             'relative overflow-hidden rounded-xl border border-border bg-card surface-card',
-            isFullscreen ? 'h-full' : 'h-[580px]',
+            isFullscreen ? 'h-full' : 'h-[380px] sm:h-[480px] lg:h-[600px]',
             selectedNode ? 'lg:col-span-8' : 'lg:col-span-12'
           )}
         >
           {/* Floating Control Toolbar */}
-          <div className="absolute top-3 right-3 z-10 flex flex-wrap items-center gap-1 rounded-lg border border-border bg-card/95 p-1 shadow-sm backdrop-blur-xs">
+          <div className="absolute top-3 right-3 z-10 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1 rounded-lg border border-border bg-card/95 p-1 shadow-sm backdrop-blur-xs">
             <Button
               type="button"
               variant="ghost"
@@ -754,20 +1071,42 @@ function ArchitectureWorkspace() {
               onEdgesChange={onEdgesChange}
               colorMode={theme}
               fitView
+              onlyRenderVisibleElements
               onNodeClick={(_event, node) => setSelectedNodeId(node.id)}
               onPaneClick={() => setSelectedNodeId(null)}
             >
               <Background gap={18} size={1} />
-              {showMinimap && <MiniMap pannable zoomable />}
+              {showMinimap && <MiniMap pannable zoomable className="!hidden sm:!block" />}
             </ReactFlow>
+          )}
+
+          {/* Architecture Legend */}
+          {!graphQuery.isLoading && rfNodes.length > 0 && (
+            <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 flex max-w-[calc(100%-1.25rem)] flex-wrap items-center gap-2.5 rounded-lg border border-border bg-card/95 px-2.5 py-1.5 text-[11px] text-muted-foreground shadow-xs backdrop-blur-xs">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0.5 w-4 bg-slate-500 inline-block" />
+                Verified static
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0.5 w-4 border-t-2 border-dashed border-amber-500 inline-block" />
+                Inferred
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0.5 w-4 bg-indigo-500 inline-block" />
+                Active connection
+              </span>
+              <span className="hidden md:inline text-[10px] text-muted-foreground/80 border-l border-border pl-2">
+                Layers: Frontend → API → Auth/Backend → AI/Worker → DB/Utility → External
+              </span>
+            </div>
           )}
         </div>
 
         {selectedNode && (
           <aside
             className={cn(
-              'rounded-xl border border-border bg-card p-5 lg:col-span-4 space-y-4 overflow-y-auto surface-card',
-              isFullscreen ? 'h-full' : 'max-h-[580px]'
+              'rounded-xl border border-border bg-card p-4 sm:p-5 lg:col-span-4 space-y-4 overflow-y-auto surface-card',
+              isFullscreen ? 'h-full' : 'max-h-[460px] lg:max-h-[600px]'
             )}
           >
             <div className="flex items-start justify-between gap-2 border-b border-border pb-3">
@@ -819,12 +1158,55 @@ function ArchitectureWorkspace() {
               {selectedNode.description}
             </p>
 
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold text-foreground">Source File</p>
-              <p className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] text-foreground break-all">
-                {selectedNode.filePath}
-              </p>
-            </div>
+            {selectedNode.id.startsWith('subsystem:') ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold text-foreground">
+                    Files in this Subsystem ({subsystemBuckets.get(selectedNode.category)?.length ?? 0})
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => {
+                      const targetCat = selectedNode.category;
+                      const toHide = new Set(
+                        presentCategories.filter((c) => c !== targetCat)
+                      );
+                      setHiddenCategories(toHide);
+                      setGranularity('files');
+                      setSelectedNodeId(null);
+                      setTimeout(() => fitView({ duration: 280, padding: 0.18 }), 80);
+                    }}
+                  >
+                    Inspect Files
+                    <ArrowRight className="ml-1 size-3" />
+                  </Button>
+                </div>
+                <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
+                  {(subsystemBuckets.get(selectedNode.category) ?? []).map((member) => (
+                    <Link
+                      key={member.id}
+                      to={`${getRepositoryRoute(id, 'explorer')}?file=${encodeURIComponent(member.filePath)}`}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-1.5 font-mono text-[11px] text-foreground hover:bg-muted transition-colors"
+                    >
+                      <span className="truncate flex items-center gap-1.5">
+                        <FileCode2 className="size-3 shrink-0 text-primary" />
+                        {member.filePath}
+                      </span>
+                      <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-foreground">Source File</p>
+                <p className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] text-foreground break-all">
+                  {selectedNode.filePath}
+                </p>
+              </div>
+            )}
 
             {selectedNode.exports.length > 0 && (
               <div className="space-y-1.5">
@@ -844,38 +1226,79 @@ function ArchitectureWorkspace() {
                 Connections ({connectedEdges.incoming.length} in ·{' '}
                 {connectedEdges.outgoing.length} out)
               </p>
-              <div className="space-y-1">
-                {connectedEdges.outgoing.map((edge) => (
-                  <button
-                    key={edge.id}
-                    type="button"
-                    onClick={() => handleFocusNode(edge.target)}
-                    className="block w-full text-left rounded px-2 py-1 font-mono text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-                  >
-                    → {edge.target} ({edge.label})
-                  </button>
-                ))}
-                {connectedEdges.incoming.map((edge) => (
-                  <button
-                    key={edge.id}
-                    type="button"
-                    onClick={() => handleFocusNode(edge.source)}
-                    className="block w-full text-left rounded px-2 py-1 font-mono text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
-                  >
-                    ← {edge.source} ({edge.label})
-                  </button>
-                ))}
-              </div>
+              {connectedEdges.incoming.length === 0 &&
+              connectedEdges.outgoing.length === 0 ? (
+                <p className="text-[11px] text-muted-foreground">
+                  No direct static connections detected in the current view.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {connectedEdges.outgoing.map((edge) => {
+                    const targetName = nodeLabelMap.get(edge.target) ?? edge.target;
+                    return (
+                      <button
+                        key={edge.id}
+                        type="button"
+                        onClick={() => handleFocusNode(edge.target)}
+                        className="block w-full text-left rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 hover:bg-muted transition-colors space-y-0.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 font-mono text-[11px] font-medium text-foreground">
+                          <span className="truncate">→ {targetName}</span>
+                          <span className="text-[10px] text-muted-foreground shrink-0">
+                            {edge.label}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground leading-snug">
+                          {explainEdgeInPlainLanguage(
+                            selectedNode.label,
+                            targetName,
+                            edge.label,
+                            edge.confidence
+                          )}
+                        </p>
+                      </button>
+                    );
+                  })}
+                  {connectedEdges.incoming.map((edge) => {
+                    const sourceName = nodeLabelMap.get(edge.source) ?? edge.source;
+                    return (
+                      <button
+                        key={edge.id}
+                        type="button"
+                        onClick={() => handleFocusNode(edge.source)}
+                        className="block w-full text-left rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 hover:bg-muted transition-colors space-y-0.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 font-mono text-[11px] font-medium text-foreground">
+                          <span className="truncate">← {sourceName}</span>
+                          <span className="text-[10px] text-muted-foreground shrink-0">
+                            {edge.label}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground leading-snug">
+                          {explainEdgeInPlainLanguage(
+                            sourceName,
+                            selectedNode.label,
+                            edge.label,
+                            edge.confidence
+                          )}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            <Button asChild size="sm" className="w-full">
-              <Link
-                to={`${getRepositoryRoute(id, 'explorer')}?file=${encodeURIComponent(selectedNode.filePath)}`}
-              >
-                Open Source File
-                <ExternalLink className="ml-1.5 size-3.5" />
-              </Link>
-            </Button>
+            {!selectedNode.id.startsWith('subsystem:') && selectedNode.filePath && (
+              <Button asChild size="sm" className="w-full">
+                <Link
+                  to={`${getRepositoryRoute(id, 'explorer')}?file=${encodeURIComponent(selectedNode.filePath)}`}
+                >
+                  Open Source File
+                  <ExternalLink className="ml-1.5 size-3.5" />
+                </Link>
+              </Button>
+            )}
           </aside>
         )}
       </div>

@@ -6,7 +6,7 @@
   "rewrites": [
     {
       "source": "/api/v1/:path*",
-      "destination": "https://repomind-backend.onrender.com/api/v1/:path*"
+      "destination": "https://repomind-ai-9o64.onrender.com/api/v1/:path*"
     },
     {
       "source": "/(.*)",

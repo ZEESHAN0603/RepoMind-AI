@@ -150,14 +150,31 @@ class AIExplainResponse(BaseModel):
     generated_at: datetime
 
 
+class GitHubCommitItem(BaseModel):
+    sha: str
+    short_sha: str
+    message: str
+    author_name: Optional[str] = None
+    author_email: Optional[str] = None
+    author_date: Optional[str] = None
+    html_url: Optional[str] = None
+    analyzed_run_id: Optional[str] = None
+
+
 class UpdateHistoryResponse(BaseModel):
     repository_id: str
     current_commit_sha: Optional[str] = None
     latest_remote_sha: Optional[str] = None
     has_pending_updates: bool = False
+    remote_check_failed: bool = False
+    remote_check_error: Optional[str] = None
     total_runs: int = 0
     update_runs: List[UpdateRunResponse] = Field(default_factory=list)
     versions: List[RepositoryVersionResponse] = Field(default_factory=list)
+    commit_history: List[GitHubCommitItem] = Field(default_factory=list)
+    commit_history_page: int = 1
+    commit_history_per_page: int = 20
+    has_more_commits: bool = False
 
 
 class ImpactGraphNode(BaseModel):

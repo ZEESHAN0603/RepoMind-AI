@@ -132,3 +132,71 @@ class TestAIChangeSummaryService:
             assert "**Files Changed:** 1" in res["ai_summary_markdown"]
             assert "commit:123 → commit:456" in res["ai_summary_markdown"]
             assert res["provider_used"] == "deterministic_fallback"
+
+
+@pytest.mark.asyncio
+async def test_update_service_github_compare_no_unbound_local(db_session):
+    """Regression test: GitHub compare path must not crash with UnboundLocalError on base_file_map."""
+    from app.models.repository import Repository
+    from app.models.user import User
+    from app.services.github_service import GitHubService
+    from app.services.update_service import UpdateService
+
+    user = User(email="upd_gh@repomind.dev", password_hash="pw", full_name="Upd User")
+    db_session.add(user)
+    await db_session.flush()
+
+    repo = Repository(
+        id="repo-upd-gh",
+        owner_id=user.id,
+        name="gh-repo",
+        owner="octocat",
+        repository_url="https://github.com/octocat/gh-repo",
+        source_type="github_public",
+        default_branch="main",
+        current_commit_sha="aaa1111",
+        status="completed",
+    )
+    db_session.add(repo)
+    await db_session.commit()
+
+    svc = UpdateService()
+    with (
+        patch.object(GitHubService, "get_latest_commit_sha", new_callable=AsyncMock, return_value="bbb2222"),
+        patch.object(GitHubService, "get_commit_details", new_callable=AsyncMock, return_value={"message": "feat: update", "author_name": "octocat"}),
+        patch.object(
+            GitHubService,
+            "compare_commits",
+            new_callable=AsyncMock,
+            return_value={
+                "status": "ahead",
+                "ahead_by": 1,
+                "behind_by": 0,
+                "total_commits": 1,
+                "files": [
+                    {
+                        "filename": "app/service.py",
+                        "previous_filename": None,
+                        "status": "modified",
+                        "additions": 3,
+                        "deletions": 1,
+                        "changes": 4,
+                        "patch": "@@ -1 +1 @@\n-old\n+new",
+                    }
+                ],
+            },
+        ),
+    ):
+        run = await svc.run_update_analysis(
+            session=db_session,
+            repository_id="repo-upd-gh",
+            user_id=user.id,
+            include_ai_summary=False,
+        )
+
+    assert run.status == "completed"
+    assert run.base_commit_sha == "aaa1111"
+    assert run.target_commit_sha == "bbb2222"
+    assert run.total_files_changed == 1
+    assert run.total_additions == 3
+    assert run.total_deletions == 1

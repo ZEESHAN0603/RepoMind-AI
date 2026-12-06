@@ -74,18 +74,14 @@ export const apiRepositoryService: RepositoryService = {
   },
 
   async getRepository(id: string): Promise<Repository> {
-    const [repoRes, overviewRes] = await Promise.all([
-      apiFetch(`/repositories/${id}`),
-      apiFetch(`/repositories/${id}/overview`),
-    ]);
+    const overviewRes = await apiFetch(`/repositories/${id}/overview`);
 
-    if (!repoRes.ok) {
-      throw new Error(`Repository not found (${repoRes.statusText})`);
+    if (!overviewRes.ok) {
+      throw new Error(`Repository not found (${overviewRes.statusText})`);
     }
 
-    const raw = await repoRes.json();
-    const overview = overviewRes.ok ? await overviewRes.json() : undefined;
-    return mapBackendRepoToFrontend(raw, overview);
+    const overview = await overviewRes.json();
+    return mapBackendRepoToFrontend(overview.repository, overview);
   },
 
   async getRepositoryOverview(id: string): Promise<RepositoryOverviewDetails> {
