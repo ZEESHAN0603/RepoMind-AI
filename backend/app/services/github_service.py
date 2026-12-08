@@ -5,6 +5,7 @@ import httpx
 
 from app.core.config import settings
 from app.core.exceptions import (
+    AppException,
     BadRequestException,
     ForbiddenException,
     NotFoundException,
@@ -149,6 +150,8 @@ class GitHubService:
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 res = await client.get(url, headers=headers)
+                if res.status_code == 401 and access_token:
+                    res = await client.get(url, headers=cls._get_headers(None))
                 if res.status_code == 200:
                     return res.json().get("sha")
         except Exception as e:
@@ -270,7 +273,7 @@ class GitHubService:
         headers = cls._get_headers(access_token)
 
         try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(follow_redirects=True, timeout=15.0) as client:
                 res = await client.get(url, headers=headers, params=params)
                 if res.status_code == 200:
                     commits_data = res.json()
@@ -288,12 +291,25 @@ class GitHubService:
                             "html_url": c.get("html_url"),
                         })
                     return results
+                elif res.status_code == 401:
+                    raise UnauthorizedException(
+                        "GitHub authorization expired or was revoked. Please reconnect GitHub in Settings."
+                    )
                 elif res.status_code == 404:
                     raise NotFoundException(f"Repository {owner}/{repo} or branch not found on GitHub")
-                elif res.status_code in (401, 403):
+                elif res.status_code == 403 and (
+                    res.headers.get("X-RateLimit-Remaining") == "0"
+                    or "rate limit" in res.text.lower()
+                ):
+                    raise AppException(
+                        message="GitHub API rate limit exceeded. Connect GitHub in Settings for 5,000 req/hr or try again shortly.",
+                        status_code=429,
+                        code="GITHUB_RATE_LIMITED",
+                    )
+                elif res.status_code == 403:
                     raise ForbiddenException("Unauthorized to access repository commits")
         except Exception as e:
-            if isinstance(e, (NotFoundException, ForbiddenException)):
+            if isinstance(e, (NotFoundException, ForbiddenException, UnauthorizedException, AppException)):
                 raise
             logger.warning("Failed to list GitHub commits: %s", e)
         return []
@@ -332,6 +348,7 @@ class GitHubService:
                     return {
                         "sha": data.get("sha"),
                         "short_sha": data.get("sha", "")[:7],
+                        "parents": [p.get("sha") for p in data.get("parents", []) if p.get("sha")],
                         "message": commit_obj.get("message", "").strip(),
                         "author_name": author_obj.get("name"),
                         "author_email": author_obj.get("email"),
@@ -341,10 +358,25 @@ class GitHubService:
                         "total_files": len(files),
                         "files": files,
                     }
+                elif res.status_code == 401:
+                    raise UnauthorizedException(
+                        "GitHub authorization expired or was revoked. Please reconnect GitHub in Settings."
+                    )
                 elif res.status_code == 404:
                     raise NotFoundException(f"Commit {commit_sha} not found in {owner}/{repo}")
+                elif res.status_code == 403 and (
+                    res.headers.get("X-RateLimit-Remaining") == "0"
+                    or "rate limit" in res.text.lower()
+                ):
+                    raise AppException(
+                        message="GitHub API rate limit exceeded. Connect GitHub in Settings for 5,000 req/hr or try again shortly.",
+                        status_code=429,
+                        code="GITHUB_RATE_LIMITED",
+                    )
+                elif res.status_code == 403:
+                    raise ForbiddenException("Unauthorized to access commit details on GitHub.")
         except Exception as e:
-            if isinstance(e, NotFoundException):
+            if isinstance(e, (NotFoundException, ForbiddenException, UnauthorizedException, AppException)):
                 raise
             logger.warning("Failed to get GitHub commit details: %s", e)
         return {}
@@ -426,6 +458,8 @@ class GitHubService:
         try:
             async with httpx.AsyncClient(follow_redirects=True, timeout=15.0) as client:
                 res = await client.get(url, headers=headers, params=params)
+                if res.status_code == 401 and access_token:
+                    res = await client.get(url, headers=cls._get_headers(None), params=params)
                 if res.status_code == 200:
                     return res.content[: max_bytes + 1]
                 logger.warning(

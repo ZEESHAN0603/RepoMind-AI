@@ -224,6 +224,54 @@ export class ApiUpdatesService implements UpdatesService {
     };
   }
 
+  async getCommitChanges(repositoryId: string, commitSha: string) {
+    const res = await apiFetch(
+      `/repositories/${repositoryId}/updates/commits/${encodeURIComponent(commitSha)}`
+    );
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          `Failed to load commit changes: ${res.statusText}`
+      );
+    }
+    const data = await res.json();
+    return {
+      sha: data.sha || commitSha,
+      shortSha: data.short_sha || commitSha.slice(0, 7),
+      message: data.message || '',
+      authorName: data.author_name,
+      totalAdditions: data.total_additions ?? 0,
+      totalDeletions: data.total_deletions ?? 0,
+      totalFiles: data.total_files ?? 0,
+      fileChanges: (data.file_changes || []).map((f: any) => ({
+        path: f.path,
+        oldPath: f.old_path,
+        changeType: f.change_type,
+        fileCategory: f.file_category,
+        additions: f.additions ?? 0,
+        deletions: f.deletions ?? 0,
+        diffPatch: f.diff_patch,
+        summary: f.summary,
+      })),
+    };
+  }
+
+  async deleteUpdateRun(repositoryId: string, runId: string): Promise<void> {
+    const res = await apiFetch(`/repositories/${repositoryId}/updates/${runId}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          `Failed to delete update run: ${res.statusText}`
+      );
+    }
+  }
+
   async generateExplanation(repositoryId: string, runId: string, focus?: string): Promise<string> {
     const res = await apiFetch(`/repositories/${repositoryId}/updates/${runId}/explain`, {
       method: 'POST',

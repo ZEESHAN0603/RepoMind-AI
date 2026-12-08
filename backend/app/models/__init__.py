@@ -13,6 +13,7 @@ from app.models.code_symbol import CodeSymbol
 from app.models.code_chunk import CodeChunk
 from app.models.chat_conversation import ChatConversation
 from app.models.chat_message import ChatMessage
+from app.models.github_authorized_repository import GitHubAuthorizedRepository
 from app.models.github_connection import GitHubConnection
 from app.models.ingestion_job import RepositoryIngestionJob
 from app.models.repository import Repository
@@ -40,6 +41,7 @@ __all__ = [
     "RepositoryDependencyManifest",
     "RepositoryIngestionJob",
     "GitHubConnection",
+    "GitHubAuthorizedRepository",
     "CodeSymbol",
     "CodeChunk",
     "ChatConversation",

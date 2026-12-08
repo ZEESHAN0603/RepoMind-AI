@@ -45,6 +45,7 @@ import {
   Shrink,
   Sparkles,
   Workflow,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -214,6 +215,7 @@ function ExecutionTracingWorkspace() {
     new Set()
   );
   const [viewMode, setViewMode] = useState<'graph' | 'steps'>('graph');
+  const [sidePanel, setSidePanel] = useState<'closed' | 'functions' | 'details'>('closed');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isExplaining, setIsExplaining] = useState(false);
   const [explanation, setExplanation] = useState<ExecutionExplanationResponse | null>(null);
@@ -247,6 +249,14 @@ function ExecutionTracingWorkspace() {
     () =>
       traces.find((t) => t.flow.id === selectedEntryId) ?? traces[0] ?? null,
     [traces, selectedEntryId]
+  );
+
+  const toggleSidePanel = useCallback(
+    (tab: 'functions' | 'details') => {
+      setSidePanel((prev) => (prev === tab ? 'closed' : tab));
+      setTimeout(() => fitView({ padding: 0.18, duration: 250 }), 80);
+    },
+    [fitView]
   );
 
   const handleRunTrace = useCallback(
@@ -585,10 +595,15 @@ function ExecutionTracingWorkspace() {
     };
   }, [selectedNodeId, activeTrace, functions]);
 
-  const fnNameById = useMemo(
-    () => new Map(functions.map((f) => [f.id, f.name])),
-    [functions]
-  );
+  const fnNameById = useMemo(() => {
+    const map = new Map<string, string>(functions.map((f) => [f.id, f.name]));
+    for (const node of activeTrace?.nodes ?? []) {
+      if (!map.has(node.id)) {
+        map.set(node.id, node.label);
+      }
+    }
+    return map;
+  }, [functions, activeTrace]);
 
   const handleCopyDetails = async () => {
     if (!selectedDetails) return;
@@ -699,6 +714,35 @@ function ExecutionTracingWorkspace() {
               >
                 <ListOrdered className="size-3.5" />
                 Step-by-Step
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 rounded-lg bg-muted p-1">
+              <button
+                type="button"
+                onClick={() => toggleSidePanel('functions')}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap',
+                  sidePanel === 'functions'
+                    ? 'bg-card text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <FolderTree className="size-3.5" />
+                Functions ({functions.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleSidePanel('details')}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap',
+                  sidePanel === 'details'
+                    ? 'bg-card text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <Code2 className="size-3.5" />
+                Details
               </button>
             </div>
           </div>
@@ -821,104 +865,13 @@ function ExecutionTracingWorkspace() {
         </Card>
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          {/* Left Panel — Function Explorer */}
-          <Card className="lg:col-span-3 flex flex-col h-[340px] sm:h-[400px] lg:h-[calc(100vh-19rem)] lg:min-h-[500px] py-0 overflow-hidden min-h-0">
-            <CardHeader className="border-b border-border px-4 py-3 shrink-0">
-              <CardTitle className="flex items-center justify-between text-sm font-semibold">
-                <span className="inline-flex items-center gap-1.5">
-                  <FolderTree className="size-4 text-primary" />
-                  Function Explorer
-                </span>
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {functions.length}
-                </span>
-              </CardTitle>
-            </CardHeader>
-
-            <ScrollArea className="flex-1 min-h-0 p-2">
-              {groupedFunctions.length === 0 ? (
-                <div className="py-10 text-center text-xs text-muted-foreground">
-                  No functions match &ldquo;{fnSearch}&rdquo;.
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {groupedFunctions.map(([filePath, fileFns]) => {
-                    const isFileCollapsed = collapsedFileGroups.has(filePath);
-                    return (
-                      <div
-                        key={filePath}
-                        className="rounded-lg border border-border/70 bg-background/60"
-                      >
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCollapsedFileGroups((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(filePath)) next.delete(filePath);
-                              else next.add(filePath);
-                              return next;
-                            })
-                          }
-                          className="flex w-full items-center gap-1.5 px-2.5 py-2 text-left text-[11px] font-mono text-muted-foreground hover:text-foreground"
-                        >
-                          {isFileCollapsed ? (
-                            <ChevronRight className="size-3.5 shrink-0" />
-                          ) : (
-                            <ChevronDown className="size-3.5 shrink-0" />
-                          )}
-                          <FileCode2 className="size-3.5 text-primary shrink-0" />
-                          <span className="truncate font-medium text-foreground">
-                            {filePath}
-                          </span>
-                        </button>
-
-                        {!isFileCollapsed && (
-                          <div className="border-t border-border/60 p-1 space-y-0.5">
-                            {fileFns.map((fn) => {
-                              const active = fn.id === selectedNodeId;
-                              const meta = NODE_TYPE_META[fn.nodeType];
-                              return (
-                                <button
-                                  key={fn.id}
-                                  type="button"
-                                  onClick={() => focusNodeInGraph(fn.id)}
-                                  className={cn(
-                                    'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors',
-                                    active
-                                      ? 'bg-accent text-accent-foreground'
-                                      : 'hover:bg-muted/70'
-                                  )}
-                                >
-                                  <div className="min-w-0">
-                                    <p className="font-mono text-xs font-medium truncate">
-                                      {fn.name}
-                                    </p>
-                                    <p className="text-[10px] text-muted-foreground truncate">
-                                      {meta.label} · L{fn.lineNumber}
-                                    </p>
-                                  </div>
-                                  <span
-                                    className={cn(
-                                      'size-2 rounded-full shrink-0',
-                                      STATUS_DOT[fn.status]
-                                    )}
-                                    title={`Status: ${fn.status}`}
-                                  />
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </ScrollArea>
-          </Card>
-
-          {/* Center Panel — Interactive Execution Graph or Step-by-Step */}
-          <Card className="lg:col-span-5 xl:col-span-6 flex flex-col h-[420px] sm:h-[500px] lg:h-[calc(100vh-19rem)] lg:min-h-[500px] py-0 overflow-hidden min-h-0">
+          {/* Main Panel — Interactive Execution Graph or Step-by-Step */}
+          <Card
+            className={cn(
+              'flex flex-col h-[520px] sm:h-[600px] lg:h-[calc(100vh-14.5rem)] lg:min-h-[560px] py-0 overflow-hidden min-h-0 transition-all',
+              sidePanel === 'closed' ? 'lg:col-span-12' : 'lg:col-span-8'
+            )}
+          >
             {viewMode === 'graph' ? (
               <>
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3.5 py-2.5 shrink-0">
@@ -1147,37 +1100,160 @@ function ExecutionTracingWorkspace() {
             )}
           </Card>
 
-          {/* Right Panel — Execution Details */}
-          <Card className="lg:col-span-4 xl:col-span-3 flex flex-col h-[380px] sm:h-[440px] lg:h-[calc(100vh-19rem)] lg:min-h-[500px] py-0 overflow-hidden min-h-0">
-            <CardHeader className="border-b border-border px-4 py-3 shrink-0">
-              <div className="flex items-center justify-between gap-2">
-                <CardTitle className="text-sm font-semibold">
-                  Execution Details
-                </CardTitle>
-                {selectedDetails && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={handleCopyDetails}
-                  >
-                    {copiedId === selectedDetails.id ? (
-                      <>
-                        <Check className="mr-1 size-3 text-emerald-500" />
-                        Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="mr-1 size-3" />
-                        Copy
-                      </>
-                    )}
-                  </Button>
-                )}
-              </div>
-            </CardHeader>
+          {/* Collapsible Right Drawer — Function Explorer & Execution Details */}
+          {sidePanel !== 'closed' && (
+            <Card className="lg:col-span-4 flex flex-col h-[460px] sm:h-[520px] lg:h-[calc(100vh-14.5rem)] lg:min-h-[560px] py-0 overflow-hidden min-h-0">
+              <CardHeader className="border-b border-border px-3 py-2.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1 rounded-lg bg-muted p-1">
+                    <button
+                      type="button"
+                      onClick={() => setSidePanel('functions')}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                        sidePanel === 'functions'
+                          ? 'bg-card text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      <FolderTree className="size-3.5 text-primary" />
+                      Functions ({functions.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSidePanel('details')}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                        sidePanel === 'details'
+                          ? 'bg-card text-foreground shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground'
+                      )}
+                    >
+                      <Code2 className="size-3.5 text-primary" />
+                      Details
+                    </button>
+                  </div>
 
-            <ScrollArea className="flex-1 min-h-0 p-4">
+                  <div className="flex items-center gap-1.5">
+                    {sidePanel === 'details' && selectedDetails && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={handleCopyDetails}
+                      >
+                        {copiedId === selectedDetails.id ? (
+                          <>
+                            <Check className="mr-1 size-3 text-emerald-500" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="mr-1 size-3" />
+                            Copy
+                          </>
+                        )}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Close side panel"
+                      onClick={() => {
+                        setSidePanel('closed');
+                        setTimeout(() => fitView({ padding: 0.18, duration: 250 }), 80);
+                      }}
+                    >
+                      <X className="size-4" />
+                    </Button>
+                  </div>
+                </div>
+              </CardHeader>
+
+              {sidePanel === 'functions' ? (
+                <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2">
+                  {groupedFunctions.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-muted-foreground">
+                      No functions match &ldquo;{fnSearch}&rdquo;.
+                    </div>
+                  ) : (
+                    <div className="space-y-2 pb-2 min-w-0">
+                      {groupedFunctions.map(([filePath, fileFns]) => {
+                        const isFileCollapsed = collapsedFileGroups.has(filePath);
+                        return (
+                          <div
+                            key={filePath}
+                            className="min-w-0 overflow-hidden rounded-lg border border-border/70 bg-background/60"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCollapsedFileGroups((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(filePath)) next.delete(filePath);
+                                  else next.add(filePath);
+                                  return next;
+                                })
+                              }
+                              className="flex w-full min-w-0 items-center gap-1.5 px-2.5 py-2 text-left text-[11px] font-mono text-muted-foreground hover:text-foreground"
+                            >
+                              {isFileCollapsed ? (
+                                <ChevronRight className="size-3.5 shrink-0" />
+                              ) : (
+                                <ChevronDown className="size-3.5 shrink-0" />
+                              )}
+                              <FileCode2 className="size-3.5 text-primary shrink-0" />
+                              <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+                                {filePath}
+                              </span>
+                            </button>
+
+                            {!isFileCollapsed && (
+                              <div className="border-t border-border/60 p-1 space-y-0.5">
+                                {fileFns.map((fn) => {
+                                  const active = fn.id === selectedNodeId;
+                                  const meta = NODE_TYPE_META[fn.nodeType];
+                                  return (
+                                    <button
+                                      key={fn.id}
+                                      type="button"
+                                      onClick={() => focusNodeInGraph(fn.id)}
+                                      className={cn(
+                                        'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors',
+                                        active
+                                          ? 'bg-accent text-accent-foreground'
+                                          : 'hover:bg-muted/70'
+                                      )}
+                                    >
+                                      <div className="min-w-0">
+                                        <p className="font-mono text-xs font-medium truncate">
+                                          {fn.name}
+                                        </p>
+                                        <p className="text-[10px] text-muted-foreground truncate">
+                                          {meta.label} · L{fn.lineNumber}
+                                        </p>
+                                      </div>
+                                      <span
+                                        className={cn(
+                                          'size-2 rounded-full shrink-0',
+                                          STATUS_DOT[fn.status]
+                                        )}
+                                        title={`Status: ${fn.status}`}
+                                      />
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4">
               {!selectedDetails ? (
                 <div className="py-12 text-center text-xs text-muted-foreground">
                   Select a node in the execution graph or Function Explorer to inspect
@@ -1326,7 +1402,7 @@ function ExecutionTracingWorkspace() {
                     </div>
                   </div>
 
-                  <Button asChild size="sm" className="w-full">
+                  <Button asChild size="sm" className="w-full mb-2">
                     <Link
                       to={`${getRepositoryRoute(id, 'explorer')}?file=${encodeURIComponent(selectedDetails.filePath)}`}
                     >
@@ -1336,8 +1412,10 @@ function ExecutionTracingWorkspace() {
                   </Button>
                 </div>
               )}
-            </ScrollArea>
-          </Card>
+                </div>
+              )}
+            </Card>
+          )}
         </div>
       )}
       {/* AI Explanation Modal */}

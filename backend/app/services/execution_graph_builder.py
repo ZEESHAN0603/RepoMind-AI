@@ -109,7 +109,7 @@ class ExecutionFlowGraphBuilder:
             outgoing = self.outgoing_calls_by_symbol.get(s.id, [])
 
             caller_ids = list({c.caller_symbol_id for c in incoming if c.caller_symbol_id})
-            callee_ids = list({c.callee_symbol_id for c in outgoing if c.callee_symbol_id})
+            callee_ids = list({c.callee_symbol_id or f"call-node:{c.id}" for c in outgoing})
 
             # Related function names
             related: Set[str] = set()
@@ -301,7 +301,7 @@ class ExecutionFlowGraphBuilder:
                                 "source": curr_id,
                                 "target": t_id,
                                 "label": "calls",
-                                "status": c.resolution_status if c.resolution_status in ("verified", "inferred") else "verified",
+                                "status": "inferred" if c.resolution_status == "heuristic" else "verified",
                                 "dataPassed": ", ".join(json.loads(c.arguments_json)) if c.arguments_json != "[]" else "",
                             })
 
@@ -370,6 +370,9 @@ class ExecutionFlowGraphBuilder:
                                 "depth": next_depth,
                                 "position": {"x": 50.0 + (next_depth * 300.0), "y": y_pos},
                             }
+
+                            if ext_node_id not in nodes_dict[curr_id].get("callees", []):
+                                nodes_dict[curr_id].setdefault("callees", []).append(ext_node_id)
 
                             edge_id = f"e:{curr_id}->{ext_node_id}"
                             edge_label = (

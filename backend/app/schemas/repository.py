@@ -151,10 +151,12 @@ class RepositoryFileContentResponse(BaseModel):
     is_binary: bool = False
     is_truncated: bool = False
     source_available: bool = True
+    source_unavailable_reason: Optional[str] = None
     line_count: int = 0
     content: str = ""
     symbols: List[FileContentSymbolItem] = []
     imports: List[str] = []
+    related_files: List[str] = []
 
 
 class RepositoryOverviewResponse(BaseModel):
@@ -168,12 +170,49 @@ class RepositoryOverviewResponse(BaseModel):
     size_bytes: int = 0
 
 
+class GitHubAuthorizedRepoItem(BaseModel):
+    id: str
+    github_repo_id: str
+    owner: str
+    name: str
+    full_name: str
+    html_url: str
+    default_branch: str = "main"
+    is_private: bool = False
+    synced_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class GitHubStatusResponse(BaseModel):
     is_connected: bool
+    auth_type: Optional[str] = None
+    connection_status: str = "disconnected"
     github_username: Optional[str] = None
+    account_type: Optional[str] = None
+    account_avatar_url: Optional[str] = None
+    installation_id: Optional[str] = None
+    repository_selection: Optional[str] = None
     scope: Optional[str] = None
     connected_at: Optional[datetime] = None
+    last_synced_at: Optional[datetime] = None
+    last_error: Optional[str] = None
+    authorized_repos_count: int = 0
+    authorized_repositories: List[GitHubAuthorizedRepoItem] = []
+    manage_installation_url: Optional[str] = None
+    app_configured: bool = False
 
 
 class GitHubConnectUrlResponse(BaseModel):
     authorization_url: str
+    mode: str = "oauth"
+
+
+class GitHubAppCallbackRequest(BaseModel):
+    installation_id: str = Field(..., min_length=1, max_length=100)
+    state: str = Field(..., min_length=1, max_length=2000)
+    setup_action: Optional[str] = Field(None, max_length=50)
+
+
+class GitHubTokenConnectRequest(BaseModel):
+    access_token: str = Field(..., min_length=10, max_length=300)

@@ -4,9 +4,7 @@
  * and automatic 401 token refresh retry interception.
  */
 
-export const API_BASE: string = (
-  (import.meta.env.VITE_API_BASE_URL as string | undefined) || '/api/v1'
-).replace(/\/+$/, '');
+export const API_BASE = '/api/v1';
 
 export function getAuthHeader(): Record<string, string> {
   if (typeof window === 'undefined') return {};

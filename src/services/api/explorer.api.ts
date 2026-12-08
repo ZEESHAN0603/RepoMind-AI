@@ -123,15 +123,23 @@ export class ApiExplorerService implements ExplorerService {
     }));
 
     const imports: string[] = Array.isArray(data.imports) ? data.imports : [];
+    const relatedFiles: string[] = Array.isArray(data.related_files)
+      ? data.related_files
+      : [];
     const language = resolveMonacoLanguage(filePath, data.language);
     const isBinary = Boolean(data.is_binary);
     const isTruncated = Boolean(data.is_truncated);
     const sourceAvailable = data.source_available !== false;
+    const sourceUnavailableReason =
+      typeof data.source_unavailable_reason === 'string'
+        ? data.source_unavailable_reason
+        : undefined;
 
     const explanation = isBinary
       ? `Binary file (${data.size_bytes ?? 0} bytes). Source preview is disabled.`
       : !sourceAvailable
-        ? `File metadata is indexed at "${filePath}", but source text is not currently available on disk.`
+        ? sourceUnavailableReason ||
+          `File metadata is indexed at "${filePath}", but source text is not currently available on disk.`
         : symbols.length > 0
           ? `Indexed ${language} file (${data.line_count ?? 0} lines) containing ${symbols.length} extracted symbol(s) and ${imports.length} import(s).`
           : `Indexed ${language} file (${data.line_count ?? 0} lines) with ${imports.length} detected import(s).`;
@@ -143,7 +151,7 @@ export class ApiExplorerService implements ExplorerService {
       explanation,
       confidence: symbols.length > 0 || sourceAvailable ? 'verified' : 'inferred',
       symbols,
-      relatedFiles: [],
+      relatedFiles,
       dependencies: imports,
       sourceReferences: symbols.map((s) => ({
         label: s.name,
@@ -152,6 +160,7 @@ export class ApiExplorerService implements ExplorerService {
       isBinary,
       isTruncated,
       sourceAvailable,
+      sourceUnavailableReason,
       sizeBytes: data.size_bytes ?? 0,
       lineCount: data.line_count ?? 0,
     };

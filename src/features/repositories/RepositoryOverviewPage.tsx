@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   BookOpen,
@@ -11,9 +11,11 @@ import {
   Lock,
   MessageSquareCode,
   Network,
+  RefreshCw,
   Share2,
 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
+import { toast } from 'sonner';
 import { ConfidenceBadge } from '@/components/common/ConfidenceBadge';
 import { ErrorState } from '@/components/common/ErrorState';
 import { StatusText } from '@/components/common/StatusText';
@@ -49,10 +51,35 @@ function renderFolderPreview(nodes: RepositoryFileNode[], depth = 0) {
 
 export function RepositoryOverviewPage() {
   const { id = 'repo-cloud-gateway' } = useParams<{ id: string }>();
+  const queryClient = useQueryClient();
 
   const overviewQuery = useQuery({
     queryKey: ['repository-overview', id],
     queryFn: () => repositoryService.getRepositoryOverview(id),
+    refetchInterval: (query) => {
+      const status = query.state.data?.repository.status;
+      return status === 'ingesting' || status === 'queued' ? 3000 : false;
+    },
+  });
+
+  const syncMutation = useMutation({
+    mutationFn: () => {
+      if (!repositoryService.syncRepository) {
+        throw new Error('Re-sync is not supported by this repository provider.');
+      }
+      return repositoryService.syncRepository(id);
+    },
+    onSuccess: () => {
+      toast.success('Repository re-sync started. Refreshing index in the background.');
+      queryClient.invalidateQueries({ queryKey: ['repository-overview', id] });
+      queryClient.invalidateQueries({ queryKey: ['file-tree', id] });
+      queryClient.invalidateQueries({ queryKey: ['file-tree-preview', id] });
+      queryClient.invalidateQueries({ queryKey: ['file-intelligence', id] });
+      queryClient.invalidateQueries({ queryKey: ['execution-workspace', id] });
+    },
+    onError: (err: unknown) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to start repository re-sync.');
+    },
   });
 
   const treeQuery = useQuery({
@@ -178,6 +205,22 @@ export function RepositoryOverviewPage() {
               Open Explorer
             </Link>
           </Button>
+          {repository.sourceType === 'github' && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={syncMutation.isPending || repository.status === 'ingesting'}
+              onClick={() => syncMutation.mutate()}
+            >
+              <RefreshCw
+                className={`mr-1.5 size-4 ${syncMutation.isPending || repository.status === 'ingesting' ? 'animate-spin' : ''}`}
+              />
+              {syncMutation.isPending || repository.status === 'ingesting'
+                ? 'Syncing...'
+                : 'Re-sync'}
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"

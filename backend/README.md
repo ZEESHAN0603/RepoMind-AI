@@ -45,7 +45,7 @@ backend/
 │   │           ├── auth.py             # Register, login, refresh, logout, me
 │   │           ├── users.py            # User profile management
 │   │           ├── repositories.py     # Repository management
-│   │           ├── github.py           # GitHub OAuth / repository sync
+│   │           ├── github.py           # GitHub App installation, sync, webhook & legacy OAuth/PAT
 │   │           ├── chat.py             # Grounded RAG chat & embedding indexing
 │   │           ├── code_intelligence.py # AST & Tree-sitter code analysis
 │   │           ├── architecture.py     # Multi-view architecture graphs
@@ -61,7 +61,7 @@ backend/
 │       ├── base.py                     # Base & TimestampMixin
 │       ├── session.py                  # Engine & get_db dependency
 │       └── reembed_nvidia.py           # Safe re-embedding CLI to NVIDIA 2048-dim vectors
-├── migrations/                         # Alembic migration scripts (head: f1a2b3c4d5e6)
+├── migrations/                         # Alembic migration scripts (head: g2b3c4d5e6f7)
 ├── tests/                              # Pytest test suite (144 passing tests)
 ├── .env.example
 ├── .gitignore

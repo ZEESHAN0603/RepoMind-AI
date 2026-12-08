@@ -283,3 +283,48 @@ def test_execution_graph_builder_preserves_inferred_and_explains_unresolved():
     assert steps[1]["status"] == "unresolved"
     assert "Static analysis cannot determine the target" in steps[1]["description"]
 
+    # Phase A2: Root node callees include call-node IDs for external/unresolved/inferred calls
+    assert set(fn_root["callees"]) == {"call-node:c-1", "call-node:c-2"}
+    root_node = next(n for n in first_trace["nodes"] if n["id"] == "sym-root")
+    assert set(root_node["callees"]) == {"call-node:c-1", "call-node:c-2"}
+
+
+def test_treesitter_extracts_js_import_symbols_and_heuristic_edge_status():
+    """Verifies JS/TS named/default import symbol extraction and heuristic edge status."""
+    from app.analysis.treesitter_parser import TreeSitterCodeParser
+    from app.models.code_call import CodeCall
+    from app.models.code_symbol import CodeSymbol
+    from app.models.execution_entry_point import ExecutionEntryPoint
+    from app.models.repository_file import RepositoryFile
+    from app.services.execution_graph_builder import ExecutionFlowGraphBuilder
+
+    parser = TreeSitterCodeParser("typescript")
+    ts_src = (
+        "import React from 'react';\n"
+        "import { fetchUsers, deleteUser as removeUser } from './api/users';\n"
+        "export function loadPage() { return fetchUsers(); }\n"
+    )
+    parsed = parser.parse_source(ts_src, file_path="src/pages/Users.ts")
+    imp_names = {(i.source_module, i.symbol_name, i.alias, i.is_default) for i in parsed.imports_exports if i.statement_type == "import"}
+    assert ("react", "React", None, True) in imp_names
+    assert ("./api/users", "fetchUsers", None, False) in imp_names
+    assert ("./api/users", "deleteUser", "removeUser", False) in imp_names
+
+    # Heuristic edge status on resolved symbol edge must be 'inferred', not 'verified'
+    f_main = RepositoryFile(id="f-1", repository_id="r-1", path="src/app.py", name="app.py", file_type="file", size_bytes=100, is_binary=False)
+    s_caller = CodeSymbol(id="s-1", repository_id="r-1", file_id="f-1", name="read_root", symbol_type="function", start_line=1, end_line=3)
+    s_callee = CodeSymbol(id="s-2", repository_id="r-1", file_id="f-1", name="helper", symbol_type="function", start_line=5, end_line=6)
+    ep = ExecutionEntryPoint(
+        id="ep-1", repository_id="r-1", symbol_id="s-1", file_id="f-1", file_path="src/app.py",
+        entry_type="api_route", display_name="GET /", symbol_name="read_root", route_path="/", http_method="GET", line_number=1, confidence="verified",
+    )
+    call = CodeCall(
+        id="c-h", repository_id="r-1", caller_symbol_id="s-1", callee_symbol_id="s-2",
+        caller_name="read_root", callee_name="helper", caller_file_path="src/app.py", callee_file_path="src/app.py",
+        line_number=2, call_type="function_call", resolution_status="heuristic", confidence="inferred", arguments_json="[]", evidence="helper()",
+    )
+    ws = ExecutionFlowGraphBuilder("r-1", "Repo", [f_main], [s_caller, s_callee], [], [call], [ep]).build_workspace()
+    edge = ws["traces"][0]["edges"][0]
+    assert edge["status"] == "inferred"
+
+

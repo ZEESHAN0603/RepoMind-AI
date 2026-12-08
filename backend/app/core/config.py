@@ -55,7 +55,19 @@ class Settings(BaseSettings):
     MAX_UNCOMPRESSED_SIZE_BYTES: int = 262144000  # 250 MB
     MAX_EXTRACT_FILE_COUNT: int = 10000
 
-    # GitHub Integration
+    # Durable Object Storage (Backblaze B2 / S3-compatible)
+    B2_ENDPOINT_URL: str = ""
+    B2_REGION: str = "us-west-004"
+    B2_BUCKET_NAME: str = ""
+    B2_KEY_ID: str = ""
+    B2_APPLICATION_KEY: str = ""
+    B2_KEY_PREFIX: str = "repomind"
+
+    # GitHub Integration (GitHub App + legacy OAuth/PAT fallback)
+    GITHUB_APP_ID: str = ""
+    GITHUB_PRIVATE_KEY: str = ""
+    GITHUB_APP_SLUG: str = ""
+    GITHUB_WEBHOOK_SECRET: str = ""
     GITHUB_CLIENT_ID: str = ""
     GITHUB_CLIENT_SECRET: str = ""
     GITHUB_TOKEN_ENCRYPTION_KEY: str = ""  # If empty, derived safely from JWT_SECRET

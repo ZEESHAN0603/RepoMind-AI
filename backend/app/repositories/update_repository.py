@@ -28,12 +28,17 @@ class UpdateRepository:
         return res.scalar_one_or_none()
 
     async def get_version_by_commit(self, repo_id: str, commit_sha: str) -> Optional[RepositoryVersion]:
-        stmt = select(RepositoryVersion).where(
-            RepositoryVersion.repository_id == repo_id,
-            RepositoryVersion.commit_sha == commit_sha,
+        stmt = (
+            select(RepositoryVersion)
+            .where(
+                RepositoryVersion.repository_id == repo_id,
+                RepositoryVersion.commit_sha == commit_sha,
+            )
+            .order_by(desc(RepositoryVersion.created_at))
+            .limit(1)
         )
         res = await self.session.execute(stmt)
-        return res.scalar_one_or_none()
+        return res.scalars().first()
 
     async def list_versions_by_repo(self, repo_id: str, limit: int = 50) -> List[RepositoryVersion]:
         stmt = (

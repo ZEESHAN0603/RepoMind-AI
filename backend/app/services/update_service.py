@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.crypto import decrypt_secret
 from app.core.exceptions import BadRequestException, NotFoundException
 from app.core.logging import logger
 from app.models.repository import Repository
@@ -13,9 +14,11 @@ from app.models.version_file_change import VersionFileChange
 from app.models.version_impact_record import VersionImpactRecord
 from app.models.version_symbol_change import VersionSymbolChange
 from app.repositories.file_repository import FileRepository
+from app.repositories.github_connection_repository import GitHubConnectionRepository
 from app.repositories.repository_repository import RepositoryRepository
 from app.repositories.update_repository import UpdateRepository
 from app.services.ai_change_summary_service import AIChangeSummaryService
+from app.services.github_app_service import GitHubAppService
 from app.services.github_service import GitHubService
 from app.services.impact_analysis_service import ImpactAnalysisService
 from app.services.symbol_diff_service import SymbolDiffService
@@ -39,6 +42,20 @@ class UpdateService:
         self.ai_summary_service = ai_summary_service or AIChangeSummaryService()
         self.impact_service = impact_analysis_service or ImpactAnalysisService()
 
+    async def _get_github_token(
+        self, session: AsyncSession, user_id: str, raise_on_error: bool = False
+    ) -> Optional[str]:
+        """Resolves a fresh GitHub App installation token (auto-refreshing if expired) or legacy PAT/OAuth token."""
+        try:
+            return await GitHubAppService.get_access_token_for_user(
+                session, user_id, raise_on_error=raise_on_error
+            )
+        except Exception as exc:
+            if raise_on_error:
+                raise
+            logger.warning("Could not resolve GitHub token for user %s: %s", user_id, exc)
+            return None
+
     async def get_history(
         self,
         session: AsyncSession,
@@ -58,8 +75,28 @@ class UpdateService:
         runs = await update_repo.list_update_runs_by_repo(repository_id, limit=50)
         versions = await update_repo.list_versions_by_repo(repository_id, limit=50)
 
-        run_by_sha: Dict[str, str] = {}
+        # Deduplicate runs by target_commit_sha, preferring runs with actual file changes
+        deduped_by_sha: Dict[str, RepositoryUpdateRun] = {}
+        runs_without_sha: List[RepositoryUpdateRun] = []
         for r in runs:
+            sha_key = r.target_commit_sha or (r.target_version.commit_sha if r.target_version else None)
+            if not sha_key:
+                runs_without_sha.append(r)
+                continue
+            existing = deduped_by_sha.get(sha_key)
+            if not existing:
+                deduped_by_sha[sha_key] = r
+            elif existing.total_files_changed == 0 and r.total_files_changed > 0:
+                deduped_by_sha[sha_key] = r
+
+        deduped_runs = sorted(
+            [*deduped_by_sha.values(), *runs_without_sha],
+            key=lambda x: x.created_at,
+            reverse=True,
+        )
+
+        run_by_sha: Dict[str, str] = {}
+        for r in deduped_runs:
             if r.target_commit_sha and r.target_commit_sha not in run_by_sha:
                 run_by_sha[r.target_commit_sha] = r.id
             elif r.target_version and r.target_version.commit_sha and r.target_version.commit_sha not in run_by_sha:
@@ -77,12 +114,16 @@ class UpdateService:
             try:
                 owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
                 target_branch = repo.default_branch or "main"
+                access_token = await self._get_github_token(
+                    session, user_id, raise_on_error=(repo.visibility == "private")
+                )
 
                 raw_commits = await GitHubService.list_recent_commits(
                     owner,
                     repo_name,
                     branch=target_branch,
                     limit=per_page,
+                    access_token=access_token,
                     page=page,
                 )
                 for c in raw_commits:
@@ -102,7 +143,9 @@ class UpdateService:
                 if page == 1 and commit_history:
                     latest_remote_sha = commit_history[0]["sha"]
                 else:
-                    latest_remote_sha = await GitHubService.get_latest_commit_sha(owner, repo_name, target_branch)
+                    latest_remote_sha = await GitHubService.get_latest_commit_sha(
+                        owner, repo_name, target_branch, access_token=access_token
+                    )
 
                 if not latest_remote_sha:
                     remote_check_failed = True
@@ -121,8 +164,8 @@ class UpdateService:
             "has_pending_updates": has_pending,
             "remote_check_failed": remote_check_failed,
             "remote_check_error": remote_check_error,
-            "total_runs": len(runs),
-            "update_runs": runs,
+            "total_runs": len(deduped_runs),
+            "update_runs": deduped_runs,
             "versions": versions,
             "commit_history": commit_history,
             "commit_history_page": page,
@@ -158,6 +201,12 @@ class UpdateService:
         if not repo:
             raise NotFoundException("Repository not found")
 
+        access_token: Optional[str] = None
+        if repo.source_type.startswith("github"):
+            access_token = await self._get_github_token(
+                session, user_id, raise_on_error=(repo.visibility == "private")
+            )
+
         # Auto-resolve latest remote SHA for GitHub repos when explicit commits are not supplied
         if (
             repo.source_type.startswith("github")
@@ -168,13 +217,34 @@ class UpdateService:
             try:
                 owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
                 target_branch = repo.default_branch or "main"
-                remote_sha = await GitHubService.get_latest_commit_sha(owner, repo_name, target_branch)
+                remote_sha = await GitHubService.get_latest_commit_sha(
+                    owner, repo_name, target_branch, access_token=access_token
+                )
                 if remote_sha:
                     target_commit_sha = remote_sha
                     if not base_commit_sha and not base_version_id and repo.current_commit_sha and repo.current_commit_sha != remote_sha:
                         base_commit_sha = repo.current_commit_sha
             except Exception as e:
                 logger.warning("Could not resolve latest remote commit SHA for %s: %s", repository_id, e)
+
+        # Fetch commit details once if needed for target metadata or parent SHA resolution
+        prefetched_commit_meta: Dict[str, Any] = {}
+        if (
+            repo.source_type.startswith("github")
+            and repo.repository_url
+            and target_commit_sha
+            and (not base_commit_sha and not base_version_id)
+        ):
+            try:
+                owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
+                prefetched_commit_meta = await GitHubService.get_commit_details(
+                    owner, repo_name, target_commit_sha, access_token=access_token
+                )
+                parents = prefetched_commit_meta.get("parents") or []
+                if parents:
+                    base_commit_sha = parents[0]
+            except Exception as e:
+                logger.warning("Could not resolve parent commit SHA for %s: %s", target_commit_sha, e)
 
         # 1. Resolve Target Version
         target_version: Optional[RepositoryVersion] = None
@@ -183,11 +253,13 @@ class UpdateService:
         elif target_commit_sha:
             target_version = await update_repo.get_version_by_commit(repository_id, target_commit_sha)
             if not target_version:
-                commit_meta: Dict[str, Any] = {}
-                if repo.source_type.startswith("github") and repo.repository_url:
+                commit_meta: Dict[str, Any] = prefetched_commit_meta
+                if not commit_meta and repo.source_type.startswith("github") and repo.repository_url:
                     try:
                         owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
-                        commit_meta = await GitHubService.get_commit_details(owner, repo_name, target_commit_sha)
+                        commit_meta = await GitHubService.get_commit_details(
+                            owner, repo_name, target_commit_sha, access_token=access_token
+                        )
                     except Exception:
                         commit_meta = {}
                 target_version = RepositoryVersion(
@@ -226,7 +298,9 @@ class UpdateService:
         if repo.source_type.startswith("github") and base_commit_sha and target_commit_sha and base_commit_sha != target_commit_sha:
             try:
                 owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
-                compare_data = await GitHubService.compare_commits(owner, repo_name, base_commit_sha, target_commit_sha)
+                compare_data = await GitHubService.compare_commits(
+                    owner, repo_name, base_commit_sha, target_commit_sha, access_token=access_token
+                )
                 if compare_data.get("files") is not None and compare_data.get("status") != "unknown":
                     is_github_compare = True
                     for f in compare_data["files"]:
@@ -240,6 +314,7 @@ class UpdateService:
                         elif st == "renamed":
                             change_type = "renamed"
 
+                        patch_note = "" if f.get("patch") else " (diff patch omitted by GitHub)"
                         file_diff_records.append({
                             "path": f["filename"],
                             "old_path": f.get("previous_filename"),
@@ -252,12 +327,34 @@ class UpdateService:
                             "old_content_hash": None,
                             "new_content_hash": None,
                             "diff_patch": f.get("patch"),
-                            "summary": f"{change_type.capitalize()} {f['filename']} (+{f.get('additions', 0)}/-{f.get('deletions', 0)})",
+                            "summary": f"{change_type.capitalize()} {f['filename']} (+{f.get('additions', 0)}/-{f.get('deletions', 0)}){patch_note}",
                         })
             except Exception as e:
                 if getattr(e, "code", None) == "GITHUB_RATE_LIMITED":
                     raise
                 logger.warning("GitHub compare API failed, falling back to local workspace inspection: %s", e)
+        elif repo.source_type.startswith("github") and prefetched_commit_meta.get("files") is not None and not base_commit_sha:
+            # Root/initial commit without parent SHA: use files directly from commit details
+            is_github_compare = True
+            for f in prefetched_commit_meta.get("files", []):
+                cat = UpdateDetectionService.categorize_file(f["filename"])
+                st = f.get("status", "added")
+                change_type = "added" if st == "added" else ("deleted" if st == "removed" else ("renamed" if st == "renamed" else "modified"))
+                patch_note = "" if f.get("patch") else " (diff patch omitted by GitHub)"
+                file_diff_records.append({
+                    "path": f["filename"],
+                    "old_path": f.get("previous_filename"),
+                    "change_type": change_type,
+                    "file_category": cat,
+                    "additions": f.get("additions", 0),
+                    "deletions": f.get("deletions", 0),
+                    "old_size_bytes": 0,
+                    "new_size_bytes": 0,
+                    "old_content_hash": None,
+                    "new_content_hash": None,
+                    "diff_patch": f.get("patch"),
+                    "summary": f"{change_type.capitalize()} {f['filename']} (+{f.get('additions', 0)}/-{f.get('deletions', 0)}){patch_note}",
+                })
 
         # Fallback to local workspace files comparison
         if not is_github_compare:
@@ -326,18 +423,44 @@ class UpdateService:
         # 4. AST Symbol Diffing for Modified Source Files
         symbol_diff_records: List[Dict[str, Any]] = []
         workspace_path = self.workspace_service.get_repository_workspace_path(user_id, repository_id)
+        gh_owner_repo: Optional[Tuple[str, str]] = None
+        if is_github_compare and repo.repository_url:
+            try:
+                gh_owner_repo = GitHubService.parse_github_url(repo.repository_url)
+            except Exception:
+                gh_owner_repo = None
 
+        source_diff_budget = 25
         for fc in file_diff_records:
             if fc["file_category"] == "source":
                 target_code = ""
-                base_code = base_file_map.get(fc.get("old_path") or fc["path"], "")
-                # Attempt to read current target code from disk
-                target_file_disk = workspace_path / fc["path"]
-                if target_file_disk.is_file():
-                    try:
-                        target_code = target_file_disk.read_text(encoding="utf-8", errors="ignore")
-                    except Exception:
-                        target_code = ""
+                base_path = fc.get("old_path") or fc["path"]
+                base_code = base_file_map.get(base_path, "")
+
+                if is_github_compare and gh_owner_repo and source_diff_budget > 0:
+                    source_diff_budget -= 1
+                    gh_o, gh_r = gh_owner_repo
+                    if not base_code and base_commit_sha and fc["change_type"] != "added":
+                        raw_b = await GitHubService.get_raw_file_content(
+                            gh_o, gh_r, base_path, ref=base_commit_sha, access_token=access_token
+                        )
+                        if raw_b:
+                            base_code = raw_b.decode("utf-8", errors="ignore")
+                    if target_commit_sha and fc["change_type"] != "deleted":
+                        raw_t = await GitHubService.get_raw_file_content(
+                            gh_o, gh_r, fc["path"], ref=target_commit_sha, access_token=access_token
+                        )
+                        if raw_t:
+                            target_code = raw_t.decode("utf-8", errors="ignore")
+
+                # Attempt to read current target code from disk if not fetched from GitHub
+                if not target_code and fc["change_type"] != "deleted":
+                    target_file_disk = workspace_path / fc["path"]
+                    if target_file_disk.is_file():
+                        try:
+                            target_code = target_file_disk.read_text(encoding="utf-8", errors="ignore")
+                        except Exception:
+                            target_code = ""
 
                 # If patch diff is available and it's a modification, reconstruct approximate base
                 # or run SymbolDiffService
@@ -554,3 +677,77 @@ class UpdateService:
             file_changes=detail["file_changes"],
             impact_records=detail["impact_records"],
         )
+
+    async def get_commit_changes_preview(
+        self,
+        session: AsyncSession,
+        repository_id: str,
+        user_id: str,
+        commit_sha: str,
+    ) -> Dict[str, Any]:
+        """Fetches live changed files and diff patches for a GitHub commit without persisting a new update run."""
+        repo = await RepositoryRepository(session).get_by_id(repository_id)
+        if not repo:
+            raise NotFoundException("Repository not found")
+        if not repo.source_type.startswith("github") or not repo.repository_url:
+            raise BadRequestException("Live commit preview is only available for GitHub repositories")
+
+        owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
+        access_token = await self._get_github_token(
+            session, user_id, raise_on_error=(repo.visibility == "private")
+        )
+        details = await GitHubService.get_commit_details(
+            owner, repo_name, commit_sha, access_token=access_token
+        )
+        if not details:
+            raise NotFoundException(f"Commit {commit_sha} details could not be retrieved from GitHub")
+
+        file_changes: List[Dict[str, Any]] = []
+        for idx, f in enumerate(details.get("files", [])):
+            filename = f.get("filename") or ""
+            st = f.get("status") or "modified"
+            change_type = (
+                "added"
+                if st == "added"
+                else ("deleted" if st == "removed" else ("renamed" if st == "renamed" else "modified"))
+            )
+            cat = UpdateDetectionService.categorize_file(filename)
+            patch = f.get("patch")
+            patch_note = "" if patch else " (diff patch omitted by GitHub)"
+            file_changes.append({
+                "id": f"commit-{commit_sha[:7]}-{idx}",
+                "path": filename,
+                "old_path": f.get("previous_filename"),
+                "change_type": change_type,
+                "file_category": cat,
+                "additions": f.get("additions", 0),
+                "deletions": f.get("deletions", 0),
+                "diff_patch": patch,
+                "summary": f"{change_type.capitalize()} {filename} (+{f.get('additions', 0)}/-{f.get('deletions', 0)}){patch_note}",
+            })
+
+        return {
+            "sha": details.get("sha") or commit_sha,
+            "short_sha": details.get("short_sha") or commit_sha[:7],
+            "message": details.get("message") or "",
+            "author_name": details.get("author_name"),
+            "commit_timestamp": details.get("commit_timestamp"),
+            "total_additions": details.get("total_additions", 0),
+            "total_deletions": details.get("total_deletions", 0),
+            "total_files": len(file_changes),
+            "file_changes": file_changes,
+        }
+
+    async def delete_update_run(
+        self,
+        session: AsyncSession,
+        repository_id: str,
+        update_run_id: str,
+    ) -> None:
+        """Deletes a persisted update analysis run."""
+        update_repo = UpdateRepository(session)
+        run = await update_repo.get_update_run_by_id(update_run_id)
+        if not run or run.repository_id != repository_id:
+            raise NotFoundException("Update analysis run not found")
+        await session.delete(run)
+        await session.commit()

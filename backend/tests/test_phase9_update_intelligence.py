@@ -200,3 +200,112 @@ async def test_update_service_github_compare_no_unbound_local(db_session):
     assert run.total_files_changed == 1
     assert run.total_additions == 3
     assert run.total_deletions == 1
+
+
+@pytest.mark.asyncio
+async def test_single_commit_analysis_resolves_parent_and_hydrates_symbol_diffs(db_session, tmp_path):
+    """Verifies single-commit analysis resolves parent SHA, passes OAuth token, and computes AST symbol diffs."""
+    from unittest.mock import AsyncMock, patch
+    from app.core.crypto import encrypt_secret
+    from app.models.github_connection import GitHubConnection
+    from app.models.repository import Repository
+    from app.models.user import User
+    from app.services.update_service import UpdateService
+    from app.services.workspace_service import WorkspaceService
+
+    user = User(
+        full_name="A3 Owner",
+        email="a3owner@example.com",
+        password_hash="hashed",
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    db_session.add(
+        GitHubConnection(
+            user_id=user.id,
+            github_user_id="42",
+            github_username="octocat",
+            encrypted_access_token=encrypt_secret("gho_a3_token"),
+        )
+    )
+    repo = Repository(
+        id="repo-a3-gh",
+        owner_id=user.id,
+        name="demo",
+        owner="octocat",
+        repository_url="https://github.com/octocat/demo",
+        source_type="github_url",
+        default_branch="main",
+        current_commit_sha="head999",
+        status="completed",
+    )
+    db_session.add(repo)
+    await db_session.commit()
+
+    svc = UpdateService(workspace_service=WorkspaceService(base_storage_dir=str(tmp_path / "storage")))
+
+    async def fake_raw(owner, repo_name, file_path, ref=None, access_token=None, max_bytes=512 * 1024):
+        assert access_token == "gho_a3_token"
+        if ref == "parent1":
+            return b"def greet():\n    return 'hi'\n"
+        if ref == "child2":
+            return b"def greet(name: str):\n    return f'hi {name}'\n\ndef bye():\n    return 'bye'\n"
+        return None
+
+    with (
+        patch(
+            "app.services.github_service.GitHubService.get_commit_details",
+            new=AsyncMock(
+                return_value={
+                    "sha": "child2",
+                    "short_sha": "child2",
+                    "parents": ["parent1"],
+                    "message": "feat: add bye()",
+                    "author_name": "Octocat",
+                    "author_email": "octocat@example.com",
+                    "files": [],
+                }
+            ),
+        ),
+        patch(
+            "app.services.github_service.GitHubService.compare_commits",
+            new=AsyncMock(
+                return_value={
+                    "status": "ahead",
+                    "ahead_by": 1,
+                    "behind_by": 0,
+                    "total_commits": 1,
+                    "files": [
+                        {
+                            "filename": "app/hello.py",
+                            "previous_filename": None,
+                            "status": "modified",
+                            "additions": 4,
+                            "deletions": 2,
+                            "changes": 6,
+                            "patch": "@@ -1,2 +1,5 @@",
+                        }
+                    ],
+                }
+            ),
+        ) as mock_compare,
+        patch(
+            "app.services.github_service.GitHubService.get_raw_file_content",
+            new=AsyncMock(side_effect=fake_raw),
+        ),
+    ):
+        run = await svc.run_update_analysis(
+            session=db_session,
+            repository_id="repo-a3-gh",
+            user_id=user.id,
+            target_commit_sha="child2",
+            include_ai_summary=False,
+        )
+
+    assert mock_compare.await_args.kwargs["access_token"] == "gho_a3_token"
+    assert run.base_commit_sha == "parent1"
+    assert run.target_commit_sha == "child2"
+    assert run.total_files_changed == 1
+    assert run.total_symbols_changed >= 1
+

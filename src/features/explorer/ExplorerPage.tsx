@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ConfidenceBadge } from '@/components/common/ConfidenceBadge';
 import { EmptyState } from '@/components/common/EmptyState';
@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
+import { getRepositoryRoute } from '@/constants/routes';
 import { cn } from '@/lib/utils';
 import { explorerService } from '@/services';
 import { useThemeStore } from '@/stores/theme.store';
@@ -83,6 +84,7 @@ function filterTree(
 
 export function ExplorerPage() {
   const { id = '' } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const theme = useThemeStore((state) => state.theme);
 
@@ -157,6 +159,10 @@ export function ExplorerPage() {
   const openFile = (path: string) => {
     setActiveFile(path);
     setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
+    setExpandedFolders((prev) => ({
+      ...prev,
+      ...getAncestorFolders(path),
+    }));
     setSearchParams({ file: path }, { replace: true });
     setMobilePanel('code');
   };
@@ -400,6 +406,26 @@ export function ExplorerPage() {
             </Button>
           </div>
 
+          {/* File Path Breadcrumb & Metadata */}
+          {activeFile && (
+            <div className="flex items-center justify-between gap-2 border-b border-border bg-background/60 px-3 py-1 text-[11px] text-muted-foreground">
+              <span className="truncate font-mono">{activeFile}</span>
+              {fileQuery.data && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                    {fileQuery.data.language}
+                  </span>
+                  {fileQuery.data.lineCount !== undefined && fileQuery.data.lineCount > 0 && (
+                    <span>{fileQuery.data.lineCount} lines</span>
+                  )}
+                  {fileQuery.data.sizeBytes !== undefined && (
+                    <span>{(fileQuery.data.sizeBytes / 1024).toFixed(1)} KB</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Symbols Strip */}
           {fileQuery.data && fileQuery.data.symbols.length > 0 && (
             <div className="flex items-center gap-1.5 overflow-x-auto border-b border-border px-3 py-1.5 text-xs">
@@ -465,14 +491,25 @@ export function ExplorerPage() {
                 </p>
               </div>
             ) : !fileQuery.data?.sourceAvailable ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                 <AlertTriangle className="size-8 text-amber-500" />
                 <p className="text-sm font-medium text-foreground">
                   Source content unavailable
                 </p>
                 <p className="text-xs text-muted-foreground max-w-md">
-                  File metadata is indexed for {fileQuery.data?.path}, but the raw source file is not currently on disk. Re-sync the repository from Overview to restore full file contents.
+                  {fileQuery.data?.sourceUnavailableReason ||
+                    `File metadata is indexed for ${fileQuery.data?.path}, but the raw source file is not currently on disk. Re-sync the repository from Overview to restore full file contents.`}
                 </p>
+                {id && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => navigate(getRepositoryRoute(id))}
+                  >
+                    Go to Overview to Re-sync
+                  </Button>
+                )}
               </div>
             ) : (
               <>
@@ -596,31 +633,43 @@ export function ExplorerPage() {
 
                 <div className="space-y-2">
                   <h3 className="font-semibold text-foreground">Related Files</h3>
-                  <div className="space-y-1">
-                    {fileQuery.data.relatedFiles.map((relPath) => (
-                      <button
-                        key={relPath}
-                        type="button"
-                        onClick={() => openFile(relPath)}
-                        className="block w-full truncate rounded-md border border-border px-2.5 py-1.5 text-left font-mono text-[11px] text-primary hover:bg-muted transition-colors"
-                      >
-                        {relPath}
-                      </button>
-                    ))}
-                  </div>
+                  {fileQuery.data.relatedFiles.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      No internal module connections detected for this file.
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {fileQuery.data.relatedFiles.map((relPath) => (
+                        <button
+                          key={relPath}
+                          type="button"
+                          onClick={() => openFile(relPath)}
+                          className="block w-full truncate rounded-md border border-border px-2.5 py-1.5 text-left font-mono text-[11px] text-primary hover:bg-muted transition-colors"
+                        >
+                          {relPath}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-2">
                   <h3 className="font-semibold text-foreground">
                     Detected Imports
                   </h3>
-                  <ul className="space-y-1 font-mono text-[11px] text-muted-foreground">
-                    {fileQuery.data.dependencies.map((dep) => (
-                      <li key={dep} className="truncate">
-                        · {dep}
-                      </li>
-                    ))}
-                  </ul>
+                  {fileQuery.data.dependencies.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      No imports detected in this file.
+                    </p>
+                  ) : (
+                    <ul className="space-y-1 font-mono text-[11px] text-muted-foreground">
+                      {fileQuery.data.dependencies.map((dep) => (
+                        <li key={dep} className="truncate">
+                          · {dep}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               </div>
             )}

@@ -42,6 +42,7 @@ export interface RepositoryService {
   getDashboardSummary(): Promise<DashboardSummary>;
   addRepository(input: AddRepositoryInput): Promise<Repository>;
   uploadRepositoryZip?(file: File, name?: string): Promise<Repository>;
+  syncRepository?(id: string): Promise<{ id: string; status: string }>;
   toggleArchiveRepository(id: string): Promise<Repository>;
   deleteRepository(id: string): Promise<void>;
 }

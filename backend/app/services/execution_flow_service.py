@@ -55,7 +55,35 @@ class ExecutionFlowService:
         if not repo:
             raise NotFoundException("Repository not found")
 
-        workspace_path = self.workspace_service.get_repository_workspace_path(user_id, repository_id)
+        workspace_path = await self.workspace_service.ensure_workspace_hydrated(user_id, repository_id)
+
+        # If workspace is still missing/empty for a GitHub repo (e.g. ephemeral disk without B2),
+        # re-download and extract the archive on-demand so full AST call extraction can run.
+        if (not workspace_path.exists() or not any(workspace_path.iterdir())) and repo.source_type.startswith("github") and repo.repository_url:
+            try:
+                from app.services.github_app_service import GitHubAppService
+                from app.services.github_service import GitHubService
+                from app.services.zip_service import ZipService
+
+                access_token = await GitHubAppService.get_access_token_for_user(session, user_id)
+                gh_owner, gh_repo = GitHubService.parse_github_url(repo.repository_url)
+                branch = repo.default_branch or "main"
+                temp_dir = self.workspace_service.create_temp_dir("exec_hydrate_")
+                try:
+                    temp_zip = temp_dir / "repo.zip"
+                    await GitHubService.download_archive(
+                        owner=gh_owner,
+                        repo=gh_repo,
+                        branch=branch,
+                        destination_zip_path=temp_zip,
+                        access_token=access_token,
+                    )
+                    workspace_path.mkdir(parents=True, exist_ok=True)
+                    ZipService.validate_and_extract(temp_zip, workspace_path)
+                finally:
+                    self.workspace_service.cleanup_temp_dir(temp_dir)
+            except Exception as hydrate_err:
+                logger.warning("On-demand GitHub hydration for execution analysis failed: %s", hydrate_err)
 
         # 1. Fetch discovered files
         all_files = await file_repo.list_files_by_repo(repository_id)
@@ -109,32 +137,63 @@ class ExecutionFlowService:
         calls_to_save: List[CodeCall] = []
         parsed_any_source = False
 
-        # Preload CodeChunks grouped by file_id as fallback if ephemeral workspace is absent
+        # Preload CodeChunks grouped by file_id as fallback for any file missing on disk
         chunks_by_file: Dict[str, List[str]] = defaultdict(list)
-        if not workspace_path.exists():
-            from app.models.code_chunk import CodeChunk
-            chunk_stmt = (
-                select(CodeChunk)
-                .where(CodeChunk.repository_id == repository_id)
-                .order_by(CodeChunk.chunk_index.asc())
-            )
-            chunk_res = await session.execute(chunk_stmt)
-            for ch in chunk_res.scalars().all():
-                if ch.file_id and ch.content:
-                    chunks_by_file[ch.file_id].append(ch.content)
+        from app.models.code_chunk import CodeChunk
+        chunk_stmt = (
+            select(CodeChunk)
+            .where(CodeChunk.repository_id == repository_id)
+            .order_by(CodeChunk.chunk_index.asc())
+        )
+        chunk_res = await session.execute(chunk_stmt)
+        for ch in chunk_res.scalars().all():
+            if ch.file_id and ch.content:
+                chunks_by_file[ch.file_id].append(ch.content)
 
-        # 3. Parse files on disk (or fallback chunks) for calls
+        # Prepare GitHub credentials for per-file fallback if any file is missing on disk
+        gh_ctx: Optional[tuple[str, str, str, Optional[str]]] = None
+        if repo.source_type.startswith("github") and repo.repository_url:
+            try:
+                from app.services.github_app_service import GitHubAppService
+                from app.services.github_service import GitHubService
+
+                gh_owner, gh_repo = GitHubService.parse_github_url(repo.repository_url)
+                access_token = await GitHubAppService.get_access_token_for_user(session, user_id)
+                gh_ctx = (gh_owner, gh_repo, repo.current_commit_sha or repo.default_branch or "main", access_token)
+            except Exception:
+                gh_ctx = None
+
+        # 3. Parse files on disk (with GitHub / CodeChunk fallbacks for missing files) for calls
         for f in source_files:
             code_content: Optional[str] = None
             if workspace_path.exists():
                 disk_path = workspace_path / f.path
+                if not disk_path.is_file() and "/" in f.path:
+                    disk_path = workspace_path / f.path.split("/", 1)[1]
                 if disk_path.is_file():
                     try:
                         with open(disk_path, "r", encoding="utf-8", errors="replace") as fh:
                             code_content = fh.read()
                     except Exception as e:
                         logger.warning("Could not read file %s for call extraction: %s", f.path, e)
-            elif f.id in chunks_by_file:
+
+            if not code_content and gh_ctx is not None:
+                from app.services.github_service import GitHubService
+                gh_owner, gh_repo, gh_ref, gh_token = gh_ctx
+                norm_p = f.path.replace("\\", "/").lstrip("/")
+                raw_bytes = await GitHubService.get_raw_file_content(
+                    gh_owner, gh_repo, norm_p, ref=gh_ref, access_token=gh_token
+                )
+                if raw_bytes is None and "/" in norm_p:
+                    first_seg, rest_p = norm_p.split("/", 1)
+                    if first_seg.lower().startswith(f"{gh_owner.lower()}-{gh_repo.lower()}-"):
+                        raw_bytes = await GitHubService.get_raw_file_content(
+                            gh_owner, gh_repo, rest_p, ref=gh_ref, access_token=gh_token
+                        )
+                if raw_bytes:
+                    code_content = raw_bytes.decode("utf-8", errors="replace")
+
+            if not code_content and f.id in chunks_by_file:
                 code_content = "\n".join(chunks_by_file[f.id])
 
             if not code_content:
@@ -155,18 +214,18 @@ class ExecutionFlowService:
                             repository_id=repository_id,
                             caller_symbol_id=rc.caller_symbol_id,
                             callee_symbol_id=rc.callee_symbol_id,
-                            caller_name=rc.caller_name,
-                            callee_name=rc.callee_name,
+                            caller_name=rc.caller_name[:255] if rc.caller_name else None,
+                            callee_name=(rc.callee_name or "unknown")[:500],
                             caller_file_id=f.id,
                             callee_file_id=target_file.id if target_file else None,
-                            caller_file_path=rc.caller_file_path,
-                            callee_file_path=rc.callee_file_path,
+                            caller_file_path=(rc.caller_file_path or "")[:500],
+                            callee_file_path=rc.callee_file_path[:500] if rc.callee_file_path else None,
                             line_number=rc.line_number,
-                            call_type=rc.call_type,
-                            resolution_status=rc.resolution_status,
-                            confidence=rc.confidence,
+                            call_type=(rc.call_type or "function_call")[:50],
+                            resolution_status=(rc.resolution_status or "unresolved")[:50],
+                            confidence=(rc.confidence or "verified")[:20],
                             arguments_json=json.dumps(rc.arguments),
-                            evidence=rc.evidence,
+                            evidence=rc.evidence or "",
                         )
                     )
 
@@ -185,15 +244,15 @@ class ExecutionFlowService:
                     repository_id=repository_id,
                     symbol_id=ep.symbol_id,
                     file_id=f_ent.id if f_ent else None,
-                    file_path=ep.file_path,
-                    entry_type=ep.entry_type,
-                    display_name=ep.display_name,
-                    symbol_name=ep.symbol_name,
-                    route_path=ep.route_path,
-                    http_method=ep.http_method,
+                    file_path=(ep.file_path or "")[:500],
+                    entry_type=(ep.entry_type or "function")[:50],
+                    display_name=(ep.display_name or "")[:255],
+                    symbol_name=ep.symbol_name[:255] if ep.symbol_name else None,
+                    route_path=ep.route_path[:500] if ep.route_path else None,
+                    http_method=ep.http_method[:20] if ep.http_method else None,
                     line_number=ep.line_number,
-                    confidence=ep.confidence,
-                    description=ep.description,
+                    confidence=(ep.confidence or "verified")[:20],
+                    description=ep.description or "",
                 )
             )
 

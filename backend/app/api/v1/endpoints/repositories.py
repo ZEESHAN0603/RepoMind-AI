@@ -18,17 +18,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_current_user
 from app.core.config import settings
+from app.core.crypto import decrypt_secret
 from app.core.exceptions import (
     BadRequestException,
     ConflictException,
     ForbiddenException,
     NotFoundException,
 )
+from app.core.logging import logger
 from app.db.session import get_db
 from app.models.repository import Repository
 from app.models.user import User
 from app.repositories.code_intelligence_repository import CodeIntelligenceRepository
 from app.repositories.file_repository import FileRepository
+from app.repositories.github_connection_repository import GitHubConnectionRepository
 from app.repositories.ingestion_job_repository import IngestionJobRepository
 from app.repositories.repository_repository import RepositoryRepository
 from app.schemas.repository import (
@@ -46,6 +49,7 @@ from app.schemas.repository import (
 )
 from app.schemas.token import MessageResponse
 from app.services.discovery_service import DiscoveryService
+from app.services.github_app_service import GitHubAppService
 from app.services.github_service import GitHubService
 from app.services.ingestion_service import IngestionService
 from app.services.workspace_service import WorkspaceService
@@ -461,6 +465,7 @@ async def get_repository_file_content(
     symbols = await ci_repo.list_symbols_by_file(file_record.id)
 
     from app.models.code_import_export import CodeImportExport
+    from app.models.code_dependency import CodeDependency
     imp_res = await db.execute(
         select(CodeImportExport.source_module)
         .where(
@@ -470,6 +475,30 @@ async def get_repository_file_content(
         .distinct()
     )
     imports = [row[0] for row in imp_res.all() if row[0]]
+
+    dep_res = await db.execute(
+        select(CodeDependency.source_path, CodeDependency.target_path)
+        .where(
+            CodeDependency.repository_id == repository_id,
+            CodeDependency.dependency_type == "internal",
+            (
+                (CodeDependency.source_file_id == file_record.id)
+                | (CodeDependency.target_file_id == file_record.id)
+            ),
+        )
+        .limit(40)
+    )
+    related_set: list[str] = []
+    seen_related = {normalized_path}
+    for src_p, tgt_p in dep_res.all():
+        for candidate in (tgt_p, src_p):
+            if candidate and candidate not in seen_related:
+                seen_related.add(candidate)
+                related_set.append(candidate)
+                if len(related_set) >= 15:
+                    break
+        if len(related_set) >= 15:
+            break
 
     symbol_items = [FileContentSymbolItem.model_validate(s) for s in symbols]
 
@@ -484,10 +513,12 @@ async def get_repository_file_content(
             is_binary=True,
             is_truncated=False,
             source_available=False,
+            source_unavailable_reason="Binary file preview is disabled.",
             line_count=0,
             content="",
             symbols=symbol_items,
             imports=imports,
+            related_files=related_set,
         )
 
     max_preview_bytes = 512 * 1024  # 512 KB cap for safe browser rendering
@@ -496,6 +527,7 @@ async def get_repository_file_content(
     is_truncated = False
     is_binary = False
     source_available = False
+    source_unavailable_reason: Optional[str] = None
 
     ws_path = workspace_service.get_repository_workspace_path(current_user.id, repository_id)
     target_path = (ws_path / normalized_path).resolve()
@@ -503,6 +535,25 @@ async def get_repository_file_content(
         target_path.relative_to(ws_path)
     except ValueError:
         raise BadRequestException("Invalid file path")
+
+    if not target_path.is_file():
+        hydrated_ws = await workspace_service.ensure_workspace_hydrated(current_user.id, repository_id)
+        target_path = (hydrated_ws / normalized_path).resolve()
+        try:
+            target_path.relative_to(hydrated_ws)
+        except ValueError:
+            raise BadRequestException("Invalid file path")
+
+        # Handle legacy indexed paths that still include the GitHub zipball root folder (e.g. owner-repo-sha/...)
+        if not target_path.is_file() and "/" in normalized_path:
+            stripped_rel = normalized_path.split("/", 1)[1]
+            candidate_path = (hydrated_ws / stripped_rel).resolve()
+            try:
+                candidate_path.relative_to(hydrated_ws)
+                if candidate_path.is_file():
+                    target_path = candidate_path
+            except ValueError:
+                pass
 
     if target_path.is_file():
         source_available = True
@@ -516,6 +567,7 @@ async def get_repository_file_content(
         if b"\x00" in raw_bytes[:8192]:
             is_binary = True
             source_available = False
+            source_unavailable_reason = "Binary file preview is disabled."
         else:
             content = raw_bytes.decode("utf-8", errors="replace")
             lines = content.splitlines()
@@ -535,8 +587,12 @@ async def get_repository_file_content(
             content = "\n".join(c.content for c in chunks)
             source_available = True
         elif repo.source_type.startswith("github") and repo.repository_url:
-            # Fallback 2: fetch raw file on-demand from GitHub and cache in workspace
+            # Fallback 2: fetch raw file on-demand from GitHub (using GitHub App token or legacy OAuth/PAT) and cache
             try:
+                access_token = await GitHubAppService.get_access_token_for_user(
+                    db, current_user.id
+                )
+
                 gh_owner, gh_repo = GitHubService.parse_github_url(repo.repository_url)
                 ref = repo.current_commit_sha or repo.default_branch or "main"
                 raw_bytes = await GitHubService.get_raw_file_content(
@@ -544,7 +600,18 @@ async def get_repository_file_content(
                     gh_repo,
                     normalized_path,
                     ref=ref,
+                    access_token=access_token,
                 )
+                if raw_bytes is None and "/" in normalized_path:
+                    first_seg, rest_path = normalized_path.split("/", 1)
+                    if first_seg.lower().startswith(f"{gh_owner.lower()}-{gh_repo.lower()}-"):
+                        raw_bytes = await GitHubService.get_raw_file_content(
+                            gh_owner,
+                            gh_repo,
+                            rest_path,
+                            ref=ref,
+                            access_token=access_token,
+                        )
                 if raw_bytes is not None:
                     if len(raw_bytes) > max_preview_bytes:
                         is_truncated = True
@@ -552,6 +619,7 @@ async def get_repository_file_content(
                     if b"\x00" in raw_bytes[:8192]:
                         is_binary = True
                         source_available = False
+                        source_unavailable_reason = "Binary file preview is disabled."
                     else:
                         content = raw_bytes.decode("utf-8", errors="replace")
                         lines = content.splitlines()
@@ -564,8 +632,19 @@ async def get_repository_file_content(
                             target_path.write_bytes(raw_bytes)
                         except Exception:
                             pass
+                else:
+                    source_unavailable_reason = (
+                        "File could not be retrieved from local storage or GitHub. "
+                        "If this is a private repository, connect GitHub in Settings or re-sync."
+                    )
             except Exception as gh_err:
                 logger.warning("On-demand GitHub file fetch failed for %s: %s", normalized_path, gh_err)
+                source_unavailable_reason = "On-demand GitHub retrieval failed. Re-sync the repository to restore files."
+        else:
+            source_unavailable_reason = (
+                "Raw source file is no longer on ephemeral disk and no durable snapshot is cached. "
+                "Re-upload or re-sync the repository from Overview to restore full file contents."
+            )
 
     line_count = len(content.splitlines()) if content else 0
 
@@ -579,10 +658,12 @@ async def get_repository_file_content(
         is_binary=is_binary,
         is_truncated=is_truncated,
         source_available=source_available,
+        source_unavailable_reason=source_unavailable_reason,
         line_count=line_count,
         content=content,
         symbols=symbol_items,
         imports=imports,
+        related_files=related_set,
     )
 
 

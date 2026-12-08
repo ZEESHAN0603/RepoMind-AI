@@ -232,6 +232,24 @@ export const apiRepositoryService: RepositoryService = {
     return mapBackendRepoToFrontend(updated);
   },
 
+  async syncRepository(id: string): Promise<{ id: string; status: string }> {
+    const res = await apiFetch(`/repositories/${id}/sync`, {
+      method: 'POST',
+    });
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          `Failed to re-sync repository: ${res.statusText}`
+      );
+    }
+
+    const job = await res.json();
+    return { id: job.id, status: job.status };
+  },
+
   async deleteRepository(id: string): Promise<void> {
     const res = await apiFetch(`/repositories/${id}`, {
       method: 'DELETE',

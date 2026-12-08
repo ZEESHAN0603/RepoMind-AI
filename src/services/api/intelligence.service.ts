@@ -59,6 +59,17 @@ export interface UpdatesService {
     targetCommitSha?: string
   ): Promise<RepositoryUpdatesData>;
   getUpdateRunDetail?(repositoryId: string, runId: string): Promise<UpdateRunDetail>;
+  getCommitChanges?(repositoryId: string, commitSha: string): Promise<{
+    sha: string;
+    shortSha: string;
+    message: string;
+    authorName?: string;
+    totalAdditions: number;
+    totalDeletions: number;
+    totalFiles: number;
+    fileChanges: import('@/types').ChangedFileItem[];
+  }>;
+  deleteUpdateRun?(repositoryId: string, runId: string): Promise<void>;
   generateExplanation?(repositoryId: string, runId: string, focus?: string): Promise<string>;
   compareVersions?(repositoryId: string, baseSha?: string, targetSha?: string): Promise<any>;
 }

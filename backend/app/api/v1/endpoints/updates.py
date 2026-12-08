@@ -92,6 +92,40 @@ async def create_update_analysis(
 
 
 @router.get(
+    "/{repository_id}/updates/commits/{commit_sha}",
+    status_code=status.HTTP_200_OK,
+    summary="Preview GitHub commit changes",
+    description="Fetches live changed files and diffs for a GitHub commit without creating a persisted analysis run.",
+)
+async def get_commit_changes_preview(
+    repository_id: str,
+    commit_sha: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    await _verify_repo_access(repository_id, current_user.id, db)
+    return await update_service.get_commit_changes_preview(
+        db, repository_id, current_user.id, commit_sha
+    )
+
+
+@router.delete(
+    "/{repository_id}/updates/{update_run_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete update analysis run",
+    description="Deletes a persisted update analysis run report.",
+)
+async def delete_update_run(
+    repository_id: str,
+    update_run_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await _verify_repo_access(repository_id, current_user.id, db)
+    await update_service.delete_update_run(db, repository_id, update_run_id)
+
+
+@router.get(
     "/{repository_id}/updates/{update_run_id}",
     response_model=UpdateRunDetailResponse,
     status_code=status.HTTP_200_OK,

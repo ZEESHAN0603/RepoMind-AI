@@ -20,10 +20,11 @@ import {
   Search,
   ShieldAlert,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import remarkGfm from 'remark-gfm';
 import { toast } from 'sonner';
 import { EmptyState } from '@/components/common/EmptyState';
@@ -40,6 +41,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
+import { APP_ROUTES } from '@/constants/routes';
 import { updatesService } from '@/services';
 import type { FileCategoryType, FileChangeType, ImpactLevelType, RepositoryUpdatesData } from '@/types';
 import { formatRelativeTime } from '@/utils/formatters';
@@ -144,9 +146,24 @@ export function UpdatesPage() {
     return [...base, ...extraCommits.filter((c) => !seen.has(c.sha))];
   }, [data?.commits, extraCommits]);
 
+  const analyzedRunsCount = useMemo(
+    () => allCommits.filter((c) => Boolean(c.runId)).length,
+    [allCommits]
+  );
+
+  const githubCommitsCount = useMemo(
+    () => allCommits.filter((c) => Boolean(c.htmlUrl) || c.updateType === 'github_commit').length,
+    [allCommits]
+  );
+
   const filteredTimelineCommits = useMemo(() => {
-    if (timelineFilter === 'all') return allCommits;
-    return allCommits.filter((c) => (c.updateType ?? 'analyzed_run') === timelineFilter);
+    if (timelineFilter === 'analyzed_run') {
+      return allCommits.filter((c) => Boolean(c.runId));
+    }
+    if (timelineFilter === 'github_commit') {
+      return allCommits.filter((c) => Boolean(c.htmlUrl) || c.updateType === 'github_commit');
+    }
+    return allCommits;
   }, [allCommits, timelineFilter]);
 
   const hasMoreCommits = hasMoreOverride ?? data?.hasMoreCommits ?? false;
@@ -180,6 +197,23 @@ export function UpdatesPage() {
     }
   };
 
+  const deleteRunMutation = useMutation({
+    mutationFn: (runId: string) => {
+      if (!updatesService.deleteUpdateRun) {
+        throw new Error('Delete run is not supported.');
+      }
+      return updatesService.deleteUpdateRun(id, runId);
+    },
+    onSuccess: () => {
+      toast.success('Analyzed report deleted.');
+      setSelectedCommitSha(null);
+      queryClient.invalidateQueries({ queryKey: ['repository-updates', id] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to delete analyzed report.');
+    },
+  });
+
   const activeCommit = useMemo(() => {
     if (!allCommits.length) return null;
     return allCommits.find((c) => c.sha === selectedCommitSha) ?? filteredTimelineCommits[0] ?? allCommits[0];
@@ -199,18 +233,45 @@ export function UpdatesPage() {
   const activeRunDetail =
     selectedRunId && selectedRunId === data?.activeRunDetail?.id
       ? data.activeRunDetail
-      : (runDetailQuery.data ?? data?.activeRunDetail);
+      : selectedRunId
+        ? runDetailQuery.data
+        : undefined;
+
+  const needsLiveCommitPreview = Boolean(
+    activeCommit?.sha &&
+      updatesService.getCommitChanges &&
+      (!selectedRunId ||
+        (activeRunDetail &&
+          activeRunDetail.id === selectedRunId &&
+          activeRunDetail.fileChanges.length === 0))
+  );
+
+  const commitPreviewQuery = useQuery({
+    queryKey: ['commit-changes-preview', id, activeCommit?.sha],
+    queryFn: () => updatesService.getCommitChanges!(id, activeCommit!.sha),
+    enabled: needsLiveCommitPreview,
+    retry: 0,
+  });
+
+  const displayedFileChanges = useMemo(() => {
+    if (activeRunDetail && activeRunDetail.id === selectedRunId && activeRunDetail.fileChanges.length > 0) {
+      return activeRunDetail.fileChanges;
+    }
+    if (commitPreviewQuery.data?.fileChanges?.length) {
+      return commitPreviewQuery.data.fileChanges;
+    }
+    return activeRunDetail?.fileChanges ?? activeCommit?.changedFiles ?? [];
+  }, [activeRunDetail, selectedRunId, commitPreviewQuery.data, activeCommit]);
 
   // Filtered files
   const filteredFiles = useMemo(() => {
-    const files = activeRunDetail?.fileChanges ?? activeCommit?.changedFiles ?? [];
-    return files.filter((f) => {
+    return displayedFileChanges.filter((f) => {
       const matchesSearch = f.path.toLowerCase().includes(fileSearch.toLowerCase());
       const matchesCategory =
         categoryFilter === 'all' || (f.fileCategory && f.fileCategory === categoryFilter);
       return matchesSearch && matchesCategory;
     });
-  }, [activeRunDetail, activeCommit, fileSearch, categoryFilter]);
+  }, [displayedFileChanges, fileSearch, categoryFilter]);
 
   const toggleDiff = (path: string) => {
     setExpandedDiffs((prev) => ({ ...prev, [path]: !prev[path] }));
@@ -351,6 +412,36 @@ export function UpdatesPage() {
         </div>
       )}
 
+      {/* Synchronization Error Banner */}
+      {!updatesQuery.isLoading && data?.remoteCheckFailed && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300"
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <AlertTriangle className="size-4 shrink-0" />
+            <span className="break-words">
+              {data.remoteCheckError ||
+                'Unable to synchronize commit history from GitHub. Verify repository permissions or reconnect GitHub in Settings.'}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={handleRefreshHistory}
+              disabled={updatesQuery.isFetching}
+            >
+              Retry Sync
+            </Button>
+            <Button type="button" variant="outline" size="xs" asChild>
+              <Link to={APP_ROUTES.SETTINGS}>GitHub Settings</Link>
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Mutation Error Banner */}
       {analyzeMutation.isError && (
         <div
@@ -399,9 +490,9 @@ export function UpdatesPage() {
 
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               {[
-                { key: 'all', label: 'All' },
-                { key: 'analyzed_run', label: 'Analyzed Runs' },
-                { key: 'github_commit', label: 'GitHub Commits' },
+                { key: 'all', label: `All (${allCommits.length})` },
+                { key: 'analyzed_run', label: `Analysis Runs (${analyzedRunsCount})` },
+                { key: 'github_commit', label: `GitHub Commits (${githubCommitsCount})` },
               ].map((opt) => (
                 <button
                   key={opt.key}
@@ -514,38 +605,103 @@ export function UpdatesPage() {
                         Author: {activeCommit.author} · {formatRelativeTime(activeCommit.timestamp)}
                       </CardDescription>
                     </div>
-                    {activeCommit.htmlUrl && (
-                      <Button asChild variant="outline" size="xs">
-                        <a href={activeCommit.htmlUrl} target="_blank" rel="noreferrer">
-                          View on GitHub
-                          <ExternalLink className="ml-1 size-3" />
-                        </a>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {activeCommit.htmlUrl && (
+                        <Button asChild variant="outline" size="xs">
+                          <a href={activeCommit.htmlUrl} target="_blank" rel="noreferrer">
+                            View on GitHub
+                            <ExternalLink className="ml-1 size-3" />
+                          </a>
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => analyzeMutation.mutate(activeCommit.sha)}
+                        disabled={analyzeMutation.isPending}
+                      >
+                        {analyzeMutation.isPending ? (
+                          <Loader2 className="mr-1 size-3 animate-spin" />
+                        ) : (
+                          <Sparkles className="mr-1 size-3" />
+                        )}
+                        Save Full Report
                       </Button>
-                    )}
+                    </div>
                   </div>
                 </CardHeader>
-                <CardContent className="p-6 text-center space-y-3">
-                  <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                    This GitHub commit has not been analyzed yet. Run update analysis targeting this commit to extract file diffs, AST symbol changes, blast-radius impact, and an AI summary.
-                  </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => analyzeMutation.mutate(activeCommit.sha)}
-                    disabled={analyzeMutation.isPending}
-                  >
-                    {analyzeMutation.isPending ? (
-                      <>
-                        <Loader2 className="mr-1.5 size-4 animate-spin" />
-                        Analyzing Commit...
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="mr-1.5 size-4" />
-                        Analyze This Commit
-                      </>
-                    )}
-                  </Button>
+                <CardContent className="p-4 space-y-3">
+                  {commitPreviewQuery.isLoading ? (
+                    <div className="space-y-2 py-4">
+                      <Skeleton className="h-10 w-full" />
+                      <Skeleton className="h-10 w-full" />
+                    </div>
+                  ) : commitPreviewQuery.isError ? (
+                    <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
+                      {commitPreviewQuery.error instanceof Error
+                        ? commitPreviewQuery.error.message
+                        : 'Unable to load commit diff from GitHub.'}
+                    </div>
+                  ) : displayedFileChanges.length === 0 ? (
+                    <div className="rounded-lg border border-dashed p-4 text-center text-xs text-muted-foreground">
+                      No file changes returned for this commit.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-border border rounded-xl overflow-hidden">
+                      {displayedFileChanges.map((file) => {
+                        const badge = CHANGE_BADGE[file.changeType] ?? CHANGE_BADGE.modified;
+                        const Icon = badge.icon;
+                        const isExpanded = !!expandedDiffs[file.path];
+                        return (
+                          <div key={file.path} className="p-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={cn(
+                                    'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium shrink-0',
+                                    badge.classes
+                                  )}
+                                >
+                                  <Icon className="size-3" />
+                                  {badge.label}
+                                </span>
+                                <span className="font-mono text-xs font-semibold truncate">
+                                  {file.path}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-3 shrink-0 font-mono text-xs">
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  +{file.additions}
+                                </span>
+                                <span className="text-destructive">-{file.deletions}</span>
+                                {file.diffPatch ? (
+                                  <Button
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => toggleDiff(file.path)}
+                                    className="h-6 px-1.5 text-[10px]"
+                                  >
+                                    {isExpanded ? 'Hide Diff' : 'View Diff'}
+                                  </Button>
+                                ) : (
+                                  <span className="rounded border border-border bg-muted/50 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                    No Patch
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <p className="text-xs text-muted-foreground">{file.summary}</p>
+                            {isExpanded && file.diffPatch && (
+                              <pre className="p-3 bg-muted/60 rounded-lg font-mono text-[11px] overflow-x-auto leading-relaxed border border-border/60">
+                                {file.diffPatch}
+                              </pre>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </CardContent>
               </Card>
             ) : activeCommit && (
@@ -570,6 +726,19 @@ export function UpdatesPage() {
                             GitHub
                             <ExternalLink className="ml-1 size-3" />
                           </a>
+                        </Button>
+                      )}
+                      {activeCommit.runId && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => deleteRunMutation.mutate(activeCommit.runId!)}
+                          disabled={deleteRunMutation.isPending}
+                          className="text-destructive hover:text-destructive"
+                          title="Delete this analyzed report"
+                        >
+                          <Trash2 className="size-3.5" />
                         </Button>
                       )}
                       <StatusText status={activeCommit.analysisStatus} />
@@ -704,7 +873,7 @@ export function UpdatesPage() {
                                       +{file.additions}
                                     </span>
                                     <span className="text-destructive">-{file.deletions}</span>
-                                    {file.diffPatch && (
+                                    {file.diffPatch ? (
                                       <Button
                                         variant="ghost"
                                         size="xs"
@@ -713,6 +882,13 @@ export function UpdatesPage() {
                                       >
                                         {isExpanded ? 'Hide Diff' : 'View Diff'}
                                       </Button>
+                                    ) : (
+                                      <span
+                                        className="rounded border border-border bg-muted/50 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                        title="GitHub did not provide a text diff patch (binary file, rename without edits, or patch size limit exceeded)."
+                                      >
+                                        No Patch
+                                      </span>
                                     )}
                                   </div>
                                 </div>

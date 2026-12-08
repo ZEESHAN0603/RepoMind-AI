@@ -219,3 +219,157 @@ async def test_repository_file_content_endpoint(client: AsyncClient, db_session,
     assert fb_res.json()["source_available"] is True
     assert "def fallback_fn():" in fb_res.json()["content"]
 
+
+@pytest.mark.asyncio
+async def test_phase_a1_storage_hydration_and_github_token_fallback(
+    client: AsyncClient,
+    db_session,
+    monkeypatch,
+    tmp_path,
+):
+    """Verifies durable snapshot hydration, related_files, and GitHub OAuth token fallback."""
+    from app.core.crypto import encrypt_secret
+    from app.models.code_dependency import CodeDependency
+    from app.models.github_connection import GitHubConnection
+    from app.models.repository import Repository
+    from app.models.repository_file import RepositoryFile
+    from app.models.user import User
+    from app.services.github_service import GitHubService
+    from app.services.storage_service import ObjectStorageService
+    from app.services.workspace_service import WorkspaceService
+    from sqlalchemy import select
+    import shutil
+
+    await client.post(
+        "/api/v1/auth/register",
+        json={"full_name": "A1 Owner", "email": "a1owner@example.com", "password": "Password123!"},
+    )
+    login_res = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "a1owner@example.com", "password": "Password123!"},
+    )
+    headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+    user = (await db_session.execute(select(User).where(User.email == "a1owner@example.com"))).scalar_one()
+
+    # 1. ObjectStorageService snapshot upload + hydration roundtrip
+    memory_bucket = {}
+    storage_svc = ObjectStorageService(
+        endpoint_url="https://s3.us-west-004.backblazeb2.com",
+        region="us-west-004",
+        bucket_name="repomind-test",
+        key_id="test-key",
+        application_key="test-secret",
+    )
+    assert storage_svc.is_configured is True
+
+    async def fake_upload(object_key: str, data: bytes, content_type: str = "application/octet-stream") -> bool:
+        memory_bucket[object_key] = data
+        return True
+
+    async def fake_download(object_key: str):
+        return memory_bucket.get(object_key)
+
+    monkeypatch.setattr(storage_svc, "upload_bytes", fake_upload)
+    monkeypatch.setattr(storage_svc, "download_bytes", fake_download)
+
+    ws_svc = WorkspaceService(base_storage_dir=str(tmp_path / "storage"), object_storage=storage_svc)
+    ws_path = ws_svc.prepare_repository_workspace(user.id, "repo-a1-1")
+    (ws_path / "src").mkdir(parents=True, exist_ok=True)
+    (ws_path / "src" / "app.py").write_text("print('hydrated')\n", encoding="utf-8")
+
+    ws_svc.create_snapshot(user.id, "repo-a1-1", "baseline")
+    assert await ws_svc.persist_snapshot(user.id, "repo-a1-1", "baseline") is True
+
+    # Simulate Render ephemeral disk wipe
+    shutil.rmtree(tmp_path / "storage", ignore_errors=True)
+    ws_svc_restarted = WorkspaceService(base_storage_dir=str(tmp_path / "storage"), object_storage=storage_svc)
+    hydrated = await ws_svc_restarted.ensure_workspace_hydrated(user.id, "repo-a1-1", "baseline")
+    assert (hydrated / "src" / "app.py").read_text(encoding="utf-8") == "print('hydrated')\n"
+
+    # 2. GitHub OAuth token fallback & related_files on /files/content
+    repo = Repository(
+        id="repo-a1-gh",
+        owner_id=user.id,
+        name="private-repo",
+        owner="octocat",
+        repository_url="https://github.com/octocat/private-repo",
+        source_type="github_url",
+        default_branch="main",
+        current_commit_sha="deadbeef",
+        status="completed",
+    )
+    db_session.add(repo)
+    db_session.add(
+        GitHubConnection(
+            user_id=user.id,
+            github_user_id="999",
+            github_username="octocat",
+            encrypted_access_token=encrypt_secret("gho_secret_token_123"),
+        )
+    )
+    f_main = RepositoryFile(
+        id="file-a1-main",
+        repository_id=repo.id,
+        path="app/main.py",
+        name="main.py",
+        extension=".py",
+        file_type="file",
+        size_bytes=42,
+        is_binary=False,
+        language="Python",
+    )
+    f_util = RepositoryFile(
+        id="file-a1-util",
+        repository_id=repo.id,
+        path="app/utils.py",
+        name="utils.py",
+        extension=".py",
+        file_type="file",
+        size_bytes=20,
+        is_binary=False,
+        language="Python",
+    )
+    db_session.add_all([f_main, f_util])
+    db_session.add(
+        CodeDependency(
+            repository_id=repo.id,
+            source_file_id=f_main.id,
+            target_file_id=f_util.id,
+            source_path="app/main.py",
+            target_path="app/utils.py",
+            target_module="app.utils",
+            dependency_type="internal",
+            category="internal",
+            statement_type="import",
+            line_number=1,
+            confidence="verified",
+        )
+    )
+    await db_session.commit()
+
+    captured_tokens = []
+
+    async def fake_raw_file(owner, repo_name, file_path, ref=None, access_token=None, max_bytes=512 * 1024):
+        captured_tokens.append(access_token)
+        if file_path == "app/main.py":
+            return b"from app.utils import helper\n"
+        return None
+
+    monkeypatch.setattr(GitHubService, "get_raw_file_content", classmethod(lambda cls, *a, **kw: fake_raw_file(*a, **kw)))
+
+    res = await client.get(f"/api/v1/repositories/{repo.id}/files/content?path=app/main.py", headers=headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["source_available"] is True
+    assert "from app.utils import helper" in body["content"]
+    assert body["related_files"] == ["app/utils.py"]
+    assert captured_tokens == ["gho_secret_token_123"]
+
+    # 3. Missing file returns source_available=False with clear reason
+    miss_res = await client.get(f"/api/v1/repositories/{repo.id}/files/content?path=app/utils.py", headers=headers)
+    assert miss_res.status_code == 200
+    miss_body = miss_res.json()
+    assert miss_body["source_available"] is False
+    assert miss_body["source_unavailable_reason"]
+
+

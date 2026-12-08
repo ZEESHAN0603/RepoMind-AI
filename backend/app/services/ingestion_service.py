@@ -18,6 +18,7 @@ from app.repositories.ingestion_job_repository import IngestionJobRepository
 from app.repositories.repository_repository import RepositoryRepository
 from app.services.detection_service import TechnologyDetectionService
 from app.services.discovery_service import DiscoveryService
+from app.services.github_app_service import GitHubAppService
 from app.services.github_service import GitHubService
 from app.services.static_analysis_service import StaticAnalysisService
 from app.services.workspace_service import WorkspaceService
@@ -100,11 +101,12 @@ class IngestionService:
 
                     owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
 
-                    # Check for authenticated GitHub token if private
-                    access_token = None
-                    gh_conn = await github_conn_repo.get_by_user_id(user_id)
-                    if gh_conn and gh_conn.encrypted_access_token:
-                        access_token = decrypt_secret(gh_conn.encrypted_access_token)
+                    # Check for authenticated GitHub App installation token (auto-refreshed) or legacy PAT/OAuth
+                    access_token = await GitHubAppService.get_access_token_for_user(
+                        session,
+                        user_id,
+                        raise_on_error=(repo.visibility == "private"),
+                    )
 
                     # Update metadata & branches
                     try:
@@ -184,6 +186,7 @@ class IngestionService:
                 # Create baseline workspace snapshot for version comparisons
                 try:
                     self.workspace_service.create_snapshot(user_id=user_id, repository_id=repo.id, snapshot_id="baseline")
+                    await self.workspace_service.persist_snapshot(user_id=user_id, repository_id=repo.id, snapshot_id="baseline")
                     from app.repositories.update_repository import UpdateRepository
                     from app.models.repository_version import RepositoryVersion
                     up_repo = UpdateRepository(session)

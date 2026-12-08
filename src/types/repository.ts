@@ -73,6 +73,7 @@ export interface FileIntelligence {
   isBinary?: boolean;
   isTruncated?: boolean;
   sourceAvailable?: boolean;
+  sourceUnavailableReason?: string;
   sizeBytes?: number;
   lineCount?: number;
 }
