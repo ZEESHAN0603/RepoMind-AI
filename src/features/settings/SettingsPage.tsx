@@ -93,6 +93,7 @@ interface GitHubStatus {
   authorized_repositories: GitHubAuthorizedRepo[];
   manage_installation_url?: string | null;
   app_configured: boolean;
+  app_config_error?: string | null;
 }
 
 function getInitials(fullName: string): string {
@@ -118,6 +119,7 @@ export function SettingsPage() {
   );
   const [profileError, setProfileError] = useState<string | null>(null);
   const [repoSearch, setRepoSearch] = useState("");
+  const [callbackError, setCallbackError] = useState<string | null>(null);
   const [disconnectGitHubOpen, setDisconnectGitHubOpen] = useState(false);
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
   const callbackHandledRef = useRef(false);
@@ -145,13 +147,12 @@ export function SettingsPage() {
     queryFn: async () => {
       const res = await apiFetch("/auth/github/status");
       if (!res.ok) {
-        return {
-          is_connected: false,
-          connection_status: "disconnected",
-          authorized_repos_count: 0,
-          authorized_repositories: [],
-          app_configured: false,
-        };
+        const err = await res.json().catch(() => null);
+        throw new Error(
+          err?.detail ||
+            err?.error?.message ||
+            "Unable to verify GitHub connection status.",
+        );
       }
       return res.json();
     },
@@ -160,7 +161,7 @@ export function SettingsPage() {
   const completeAppCallbackMutation = useMutation({
     mutationFn: async (payload: {
       installation_id: string;
-      state: string;
+      state?: string | null;
       setup_action?: string | null;
     }) => {
       const res = await apiFetch("/auth/github/app/callback", {
@@ -179,6 +180,7 @@ export function SettingsPage() {
       return res.json() as Promise<GitHubStatus>;
     },
     onSuccess: (status) => {
+      setCallbackError(null);
       queryClient.setQueryData(["github-connection-status"], status);
       queryClient.invalidateQueries({ queryKey: ["repository-updates"] });
       toast.success(
@@ -186,11 +188,12 @@ export function SettingsPage() {
       );
     },
     onError: (err) => {
-      toast.error(
+      const msg =
         err instanceof Error
           ? err.message
-          : "Could not complete GitHub App connection.",
-      );
+          : "Could not complete GitHub App connection.";
+      setCallbackError(msg);
+      toast.error(msg);
     },
   });
 
@@ -199,15 +202,25 @@ export function SettingsPage() {
     const state = searchParams.get("state");
     const setupAction = searchParams.get("setup_action");
 
-    if (!installationId || !state || callbackHandledRef.current) {
+    if (!installationId || callbackHandledRef.current) {
       return;
     }
 
     callbackHandledRef.current = true;
+
+    if (!state && setupAction !== "update") {
+      const msg =
+        "GitHub redirect is missing installation verification state. Click Connect GitHub below to authorize securely.";
+      setCallbackError(msg);
+      toast.error(msg);
+      setSearchParams({}, { replace: true });
+      return;
+    }
+
     completeAppCallbackMutation.mutate(
       {
         installation_id: installationId,
-        state,
+        state: state || undefined,
         setup_action: setupAction,
       },
       {
@@ -216,7 +229,7 @@ export function SettingsPage() {
         },
       },
     );
-  }, [searchParams, setSearchParams, completeAppCallbackMutation]);
+  }, [searchParams, setSearchParams]);
 
   const saveProfileMutation = useMutation({
     mutationFn: async (payload: { full_name: string; email: string }) => {
@@ -629,7 +642,11 @@ export function SettingsPage() {
                 </div>
               )}
 
-              {(isRevokedOrSuspended || ghStatus?.last_error) && (
+              {(isRevokedOrSuspended ||
+                callbackError ||
+                ghStatus?.last_error ||
+                ghStatus?.app_config_error ||
+                githubStatusQuery.isError) && (
                 <div
                   role="alert"
                   className="flex flex-col gap-2.5 rounded-lg border border-destructive/40 bg-destructive/10 p-3.5 text-xs text-destructive"
@@ -641,7 +658,12 @@ export function SettingsPage() {
                         GitHub access needs attention
                       </p>
                       <p className="text-destructive/90">
-                        {ghStatus?.last_error ||
+                        {callbackError ||
+                          ghStatus?.app_config_error ||
+                          ghStatus?.last_error ||
+                          (githubStatusQuery.error instanceof Error
+                            ? githubStatusQuery.error.message
+                            : null) ||
                           "Your GitHub App installation was revoked or suspended. Reconnect GitHub to restore private repository and commit sync."}
                       </p>
                     </div>
@@ -658,7 +680,7 @@ export function SettingsPage() {
                       ) : (
                         <Github className="mr-1.5 size-3.5" />
                       )}
-                      Reconnect GitHub
+                      {ghStatus?.is_connected ? "Reconnect GitHub" : "Connect GitHub"}
                     </Button>
                   </div>
                 </div>

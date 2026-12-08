@@ -402,6 +402,11 @@ async def test_updates_private_repo_commits_diffs_and_rate_limit_errors(
     monkeypatch.setattr(GitHubService, "list_recent_commits", mock_commits)
     monkeypatch.setattr(GitHubService, "get_commit_details", mock_commit_details)
 
+    async def mock_create_inst_token(installation_id: str):
+        return ("ghs_updates_token", datetime.now(timezone.utc) + timedelta(hours=1), {"repository_selection": "all"})
+
+    monkeypatch.setattr(GitHubAppService, "create_installation_access_token", mock_create_inst_token)
+
     hist_res = await client.get(
         f"/api/v1/repositories/{repo_id}/updates/history?page=1&per_page=1",
         headers=headers,
@@ -488,3 +493,169 @@ async def test_updates_history_survives_github_connection_sql_error_without_miss
     assert data["repository_id"] == repo_id
     assert len(data["commit_history"]) == 1
     assert data["commit_history"][0]["short_sha"] == "bbbb222"
+
+
+@pytest.mark.asyncio
+async def test_github_app_security_edge_cases_and_webhooks(client: AsyncClient, monkeypatch):
+    priv_pem, _ = _generate_test_rsa_keypair()
+    monkeypatch.setattr(settings, "GITHUB_APP_ID", "999002")
+    monkeypatch.setattr(settings, "GITHUB_APP_SLUG", "repomind-sec")
+    monkeypatch.setattr(settings, "GITHUB_PRIVATE_KEY", "-----BEGIN RSA PRIVATE KEY-----")
+
+    # Truncated PEM key rejected early by /connect and status reports app_config_error
+    headers_a = await _register_and_login(client, "sec_a@repomind.ai", "Sec A")
+    headers_b = await _register_and_login(client, "sec_b@repomind.ai", "Sec B")
+
+    status_err = await client.get("/api/v1/auth/github/status", headers=headers_a)
+    assert status_err.status_code == 200
+    assert "truncated" in (status_err.json().get("app_config_error") or "").lower()
+
+    conn_fail = await client.get("/api/v1/auth/github/connect", headers=headers_a)
+    assert conn_fail.status_code == 400
+
+    # Restore valid PEM
+    monkeypatch.setattr(settings, "GITHUB_PRIVATE_KEY", priv_pem)
+
+    # Expired / invalid state rejected
+    bad_state_res = await client.post(
+        "/api/v1/auth/github/app/callback",
+        headers=headers_a,
+        json={"installation_id": "111222", "state": "invalid.jwt.state", "setup_action": "install"},
+    )
+    assert bad_state_res.status_code == 400
+
+    # Missing state on setup_action=install rejected
+    no_state_res = await client.post(
+        "/api/v1/auth/github/app/callback",
+        headers=headers_a,
+        json={"installation_id": "111222", "setup_action": "install"},
+    )
+    assert no_state_res.status_code == 400
+
+    async def mock_get_inst(installation_id: str) -> Dict[str, Any]:
+        if installation_id == "999999":
+            return {"id": 999999, "account": {"id": 1, "login": "susp", "type": "User"}, "suspended_at": "2026-12-01T00:00:00Z"}
+        return {
+            "id": int(installation_id),
+            "account": {"id": 5151, "login": "user-a-gh", "type": "User"},
+            "repository_selection": "all",
+            "permissions": {"contents": "read"},
+            "suspended_at": None,
+        }
+
+    async def mock_create_tok(installation_id: str):
+        return ("ghs_tok_1", datetime.now(timezone.utc) + timedelta(hours=1), {"repository_selection": "all"})
+
+    async def mock_list_repos(token: str, max_pages: int = 10):
+        return []
+
+    monkeypatch.setattr(GitHubAppService, "get_installation_details", mock_get_inst)
+    monkeypatch.setattr(GitHubAppService, "create_installation_access_token", mock_create_tok)
+    monkeypatch.setattr(GitHubAppService, "list_installation_repositories", mock_list_repos)
+
+    # Suspended installation rejected
+    connect_a = await client.get("/api/v1/auth/github/connect", headers=headers_a)
+    state_a = connect_a.json()["authorization_url"].split("state=")[1]
+    susp_res = await client.post(
+        "/api/v1/auth/github/app/callback",
+        headers=headers_a,
+        json={"installation_id": "999999", "state": state_a, "setup_action": "install"},
+    )
+    assert susp_res.status_code == 403
+
+    # Connect User A validly
+    ok_res = await client.post(
+        "/api/v1/auth/github/app/callback",
+        headers=headers_a,
+        json={"installation_id": "111222", "state": state_a, "setup_action": "install"},
+    )
+    assert ok_res.status_code == 200
+
+    # setup_action=update without state succeeds ONLY for User A's own installation_id
+    upd_a = await client.post(
+        "/api/v1/auth/github/app/callback",
+        headers=headers_a,
+        json={"installation_id": "111222", "setup_action": "update"},
+    )
+    assert upd_a.status_code == 200
+
+    # User B cannot claim User A's installation_id even with User B's valid state
+    connect_b = await client.get("/api/v1/auth/github/connect", headers=headers_b)
+    state_b = connect_b.json()["authorization_url"].split("state=")[1]
+    steal_res = await client.post(
+        "/api/v1/auth/github/app/callback",
+        headers=headers_b,
+        json={"installation_id": "111222", "state": state_b, "setup_action": "install"},
+    )
+    assert steal_res.status_code == 403
+
+    # Webhook fails closed when secret is empty
+    monkeypatch.setattr(settings, "GITHUB_WEBHOOK_SECRET", "")
+    closed_res = await client.post(
+        "/api/v1/auth/github/webhook",
+        headers={"X-GitHub-Event": "installation"},
+        content=b"{}",
+    )
+    assert closed_res.status_code == 403
+
+    # Webhook deduplication works when secret is configured
+    monkeypatch.setattr(settings, "GITHUB_WEBHOOK_SECRET", "whsec_test")
+    payload = json.dumps({"action": "suspend", "installation": {"id": 111222}}).encode("utf-8")
+    sig = "sha256=" + hmac.new(b"whsec_test", payload, hashlib.sha256).hexdigest()
+    first = await client.post(
+        "/api/v1/auth/github/webhook",
+        headers={"X-GitHub-Event": "installation", "X-Hub-Signature-256": sig, "X-GitHub-Delivery": "deliv-1"},
+        content=payload,
+    )
+    assert first.status_code == 200
+    assert first.json()["status"] == "ok"
+
+    dup = await client.post(
+        "/api/v1/auth/github/webhook",
+        headers={"X-GitHub-Event": "installation", "X-Hub-Signature-256": sig, "X-GitHub-Delivery": "deliv-1"},
+        content=payload,
+    )
+    assert dup.status_code == 200
+    assert dup.json()["status"] == "duplicate"
+
+
+@pytest.mark.asyncio
+async def test_execute_with_token_refresh_retries_once_on_401(client: AsyncClient, monkeypatch):
+    GitHubAppService.clear_token_cache()
+    headers = await _register_and_login(client, "retry401@repomind.ai", "Retry User")
+    me_res = await client.get("/api/v1/users/me", headers=headers)
+    user_id = me_res.json()["id"]
+
+    async with TestingSessionLocal() as session:
+        session.add(
+            GitHubConnection(
+                user_id=user_id,
+                auth_type="github_app",
+                installation_id="666777",
+                github_username="retry-org",
+                encrypted_access_token=encrypt_secret("ghs_stale_cached"),
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
+                connection_status="connected",
+            )
+        )
+        await session.commit()
+
+    async def mock_create_tok(installation_id: str):
+        return ("ghs_fresh_after_401", datetime.now(timezone.utc) + timedelta(hours=1), {})
+
+    monkeypatch.setattr(GitHubAppService, "create_installation_access_token", mock_create_tok)
+
+    calls: List[str] = []
+
+    async def op(token: Optional[str]):
+        calls.append(token or "")
+        if token == "ghs_stale_cached":
+            raise UnauthorizedException("401 Bad credentials")
+        return {"ok": True, "token": token}
+
+    async with TestingSessionLocal() as session:
+        result = await GitHubAppService.execute_with_token_refresh(
+            session, user_id, op, raise_on_error=True
+        )
+        assert result == {"ok": True, "token": "ghs_fresh_after_401"}
+        assert calls == ["ghs_stale_cached", "ghs_fresh_after_401"]

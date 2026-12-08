@@ -1,8 +1,25 @@
+import os
 from typing import AsyncGenerator
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
+
+# Neutralize external B2 and GitHub App credentials from .env before app/settings import
+# so module-level services (e.g., repositories.workspace_service) initialize in isolated test mode.
+for _env_key in (
+    "B2_ENDPOINT_URL",
+    "B2_BUCKET_NAME",
+    "B2_KEY_ID",
+    "B2_APPLICATION_KEY",
+    "GITHUB_APP_ID",
+    "GITHUB_PRIVATE_KEY",
+    "GITHUB_PRIVATE_KEY_BASE64",
+    "GITHUB_PRIVATE_KEY_PATH",
+    "GITHUB_APP_SLUG",
+    "GITHUB_WEBHOOK_SECRET",
+):
+    os.environ[_env_key] = ""
 
 import app.models  # Ensure all models are registered on Base.metadata
 from app.db.base import Base
@@ -34,6 +51,29 @@ ingestion_service_module.async_session_maker = TestingSessionLocal
 # Disable rate limiter by default in test suite to prevent IP-level exhaustion across tests
 from app.core.limiter import limiter
 limiter.enabled = False
+
+
+@pytest_asyncio.fixture(scope="function", autouse=True)
+def isolate_external_settings(monkeypatch):
+    """Ensure B2 and GitHub App settings from .env never leak into tests unless explicitly monkeypatched."""
+    from app.core.config import settings
+    from app.services.github_app_service import GitHubAppService
+
+    for attr in (
+        "B2_ENDPOINT_URL",
+        "B2_BUCKET_NAME",
+        "B2_KEY_ID",
+        "B2_APPLICATION_KEY",
+        "GITHUB_APP_ID",
+        "GITHUB_PRIVATE_KEY",
+        "GITHUB_PRIVATE_KEY_BASE64",
+        "GITHUB_PRIVATE_KEY_PATH",
+        "GITHUB_APP_SLUG",
+        "GITHUB_WEBHOOK_SECRET",
+    ):
+        monkeypatch.setattr(settings, attr, "")
+
+    GitHubAppService.clear_token_cache()
 
 
 @pytest_asyncio.fixture(scope="function", autouse=True)
@@ -83,10 +123,14 @@ def mock_github_service(monkeypatch):
     async def mock_get_commit_sha(owner, repo, branch, access_token=None):
         return "2222222222222222222222222222222222222222"
 
+    async def mock_get_languages(owner, repo, access_token=None):
+        return {}
+
     monkeypatch.setattr(GitHubService, "download_archive", mock_download_archive)
     monkeypatch.setattr(GitHubService, "get_repository_metadata", mock_get_metadata)
     monkeypatch.setattr(GitHubService, "get_repository_branches", mock_get_branches)
     monkeypatch.setattr(GitHubService, "get_latest_commit_sha", mock_get_commit_sha)
+    monkeypatch.setattr(GitHubService, "get_repository_languages", mock_get_languages)
 
 
 @pytest_asyncio.fixture(scope="function", autouse=True)

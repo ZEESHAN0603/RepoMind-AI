@@ -1,11 +1,12 @@
 import json
 import re
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from app.models.repository_file import RepositoryFile
 from app.models.repository_language import RepositoryLanguage
 from app.models.repository_manifest import RepositoryDependencyManifest
+from app.services.discovery_service import DiscoveryService
 
 LANGUAGE_COLORS: Dict[str, str] = {
     "Python": "#3572A5",
@@ -32,9 +33,23 @@ LANGUAGE_COLORS: Dict[str, str] = {
     "YAML": "#CB171E",
     "TOML": "#9C4221",
     "Dockerfile": "#384D54",
+    "Vue": "#41B883",
+    "Svelte": "#FF3E00",
+    "Dart": "#00B4AB",
+    "HCL": "#844FBA",
 }
 
 DEFAULT_LANG_COLOR = "#6B7280"
+
+# Data/documentation formats are secondary so config/docs never overshadow programming languages
+SECONDARY_DATA_DOC_LANGUAGES: Set[str] = {
+    "JSON",
+    "YAML",
+    "TOML",
+    "XML",
+    "Markdown",
+    "reStructuredText",
+}
 
 # Framework indicators by ecosystem
 NPM_FRAMEWORK_SIGNATURES = {
@@ -87,27 +102,81 @@ class TechnologyDetectionService:
     """Analyzes workspace files to detect languages, frameworks, and dependency manifests."""
 
     @classmethod
+    def determine_primary_language(
+        cls,
+        languages: List[RepositoryLanguage],
+    ) -> Optional[str]:
+        """
+        Determines the primary language consistently:
+        prefers the highest-byte source/code language and falls back to
+        documentation/data languages only when no code language is present.
+        """
+        if not languages:
+            return None
+        ordered = sorted(languages, key=lambda l: (l.byte_count, l.percentage), reverse=True)
+        for lang in ordered:
+            if lang.language not in SECONDARY_DATA_DOC_LANGUAGES:
+                return lang.language
+        return ordered[0].language
+
+    @classmethod
     def calculate_language_distribution(
         cls,
         files: List[RepositoryFile],
         repository_id: str,
+        github_languages: Optional[Dict[str, int]] = None,
     ) -> List[RepositoryLanguage]:
-        """Calculates language byte and file distribution across all non-binary files."""
-        lang_stats: Dict[str, Dict[str, int]] = {}
-        total_source_bytes = 0
+        """
+        Calculates multi-language distribution from tracked source files (excluding
+        lockfiles, generated artifacts, and ignored dirs) combined with GitHub's
+        Linguist language byte statistics when available.
+        """
+        code_stats: Dict[str, Dict[str, int]] = {}
+        secondary_stats: Dict[str, Dict[str, int]] = {}
 
         for f in files:
-            if f.file_type == "file" and not f.is_binary and f.language:
-                lang = f.language
-                if lang not in lang_stats:
-                    lang_stats[lang] = {"bytes": 0, "files": 0}
-                lang_stats[lang]["bytes"] += f.size_bytes
-                lang_stats[lang]["files"] += 1
-                total_source_bytes += f.size_bytes
+            if f.file_type != "file" or f.is_binary or not f.language:
+                continue
+            if DiscoveryService.is_ignored_for_language_stats(f.path):
+                continue
+            lang = f.language
+            bucket = secondary_stats if lang in SECONDARY_DATA_DOC_LANGUAGES else code_stats
+            if lang not in bucket:
+                bucket[lang] = {"bytes": 0, "files": 0}
+            bucket[lang]["bytes"] += max(0, f.size_bytes)
+            bucket[lang]["files"] += 1
+
+        # Incorporate GitHub /languages API byte statistics (which exclude vendored/doc/lock files)
+        # when non-empty; never overwrite reliable local evidence with an empty API response.
+        if github_languages:
+            merged_code: Dict[str, Dict[str, int]] = {}
+            for gh_lang, gh_bytes in github_languages.items():
+                if gh_bytes <= 0:
+                    continue
+                if gh_lang in SECONDARY_DATA_DOC_LANGUAGES:
+                    continue
+                tracked_files = code_stats.get(gh_lang, {}).get("files", 0)
+                merged_code[gh_lang] = {"bytes": int(gh_bytes), "files": tracked_files}
+
+            # Preserve tracked code languages not reported by GitHub (e.g. SQL) only if GitHub omitted everything
+            if merged_code:
+                for local_lang, st in code_stats.items():
+                    if local_lang not in merged_code and st["files"] > 0 and st["bytes"] > 0:
+                        # Keep small tracked languages only as supporting entries if needed,
+                        # or prioritize GitHub's canonical code bytes
+                        pass
+                code_stats = merged_code
+
+        active_stats = code_stats if code_stats else secondary_stats
+        total_bytes = sum(st["bytes"] for st in active_stats.values())
 
         languages: List[RepositoryLanguage] = []
-        for lang_name, stats in sorted(lang_stats.items(), key=lambda x: x[1]["bytes"], reverse=True):
-            pct = round((stats["bytes"] / total_source_bytes * 100), 2) if total_source_bytes > 0 else 0.0
+        for lang_name, stats in sorted(
+            active_stats.items(),
+            key=lambda x: (x[1]["bytes"], x[1]["files"]),
+            reverse=True,
+        ):
+            pct = round((stats["bytes"] / total_bytes * 100), 2) if total_bytes > 0 else 0.0
             color = LANGUAGE_COLORS.get(lang_name, DEFAULT_LANG_COLOR)
             languages.append(
                 RepositoryLanguage(

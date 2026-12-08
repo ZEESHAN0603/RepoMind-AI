@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from app.models.repository_file import RepositoryFile
     from app.models.repository_language import RepositoryLanguage
     from app.models.repository_manifest import RepositoryDependencyManifest
+    from app.models.repository_snapshot import RepositorySnapshot
     from app.models.user import User
     from app.models.architecture_snapshot import ArchitectureSnapshot
     from app.models.code_call import CodeCall
@@ -151,6 +152,11 @@ class Repository(Base, TimestampMixin):
     )
     versions: Mapped[List["RepositoryVersion"]] = relationship(
         "RepositoryVersion",
+        back_populates="repository",
+        cascade="all, delete-orphan",
+    )
+    snapshots: Mapped[List["RepositorySnapshot"]] = relationship(
+        "RepositorySnapshot",
         back_populates="repository",
         cascade="all, delete-orphan",
     )

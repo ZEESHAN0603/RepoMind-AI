@@ -58,7 +58,7 @@ export function RepositoryOverviewPage() {
     queryFn: () => repositoryService.getRepositoryOverview(id),
     refetchInterval: (query) => {
       const status = query.state.data?.repository.status;
-      return status === 'ingesting' || status === 'queued' ? 3000 : false;
+      return status === 'analyzing' || status === 'pending' ? 3000 : false;
     },
   });
 
@@ -210,13 +210,13 @@ export function RepositoryOverviewPage() {
               type="button"
               variant="outline"
               size="sm"
-              disabled={syncMutation.isPending || repository.status === 'ingesting'}
+              disabled={syncMutation.isPending || repository.status === 'analyzing'}
               onClick={() => syncMutation.mutate()}
             >
               <RefreshCw
-                className={`mr-1.5 size-4 ${syncMutation.isPending || repository.status === 'ingesting' ? 'animate-spin' : ''}`}
+                className={`mr-1.5 size-4 ${syncMutation.isPending || repository.status === 'analyzing' ? 'animate-spin' : ''}`}
               />
-              {syncMutation.isPending || repository.status === 'ingesting'
+              {syncMutation.isPending || repository.status === 'analyzing'
                 ? 'Syncing...'
                 : 'Re-sync'}
             </Button>

@@ -1,10 +1,14 @@
+import base64
 import hashlib
 import hmac
 import json
 import secrets
+import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
 
 import httpx
 import jwt
@@ -52,18 +56,93 @@ class GitHubAppService:
     GITHUB_API_BASE = "https://api.github.com"
     GITHUB_API_VERSION = "2022-11-28"
     TOKEN_REFRESH_BUFFER_SECONDS = 120
+    WEBHOOK_DELIVERY_TTL_SECONDS = 86400
+    MAX_DELIVERY_CACHE_SIZE = 2048
+
+    _token_cache: Dict[str, Tuple[str, datetime]] = {}
+    _token_cache_lock = threading.Lock()
+    _delivery_cache: "OrderedDict[str, float]" = OrderedDict()
+    _delivery_cache_lock = threading.Lock()
+
+    @classmethod
+    def clear_token_cache(cls, installation_id: Optional[str] = None) -> None:
+        with cls._token_cache_lock:
+            if installation_id:
+                cls._token_cache.pop(str(installation_id), None)
+            else:
+                cls._token_cache.clear()
+
+    @classmethod
+    def is_duplicate_webhook_delivery(cls, delivery_id: Optional[str]) -> bool:
+        """Records X-GitHub-Delivery and returns True if already processed within TTL."""
+        if not delivery_id or not delivery_id.strip():
+            return False
+        key = delivery_id.strip()
+        now = time.time()
+        with cls._delivery_cache_lock:
+            # Prune expired entries
+            expired = [k for k, ts in cls._delivery_cache.items() if now - ts > cls.WEBHOOK_DELIVERY_TTL_SECONDS]
+            for k in expired:
+                cls._delivery_cache.pop(k, None)
+            if key in cls._delivery_cache:
+                return True
+            cls._delivery_cache[key] = now
+            while len(cls._delivery_cache) > cls.MAX_DELIVERY_CACHE_SIZE:
+                cls._delivery_cache.popitem(last=False)
+            return False
+
+    @classmethod
+    def _has_private_key_material(cls) -> bool:
+        return bool(
+            settings.GITHUB_PRIVATE_KEY.strip()
+            or getattr(settings, "GITHUB_PRIVATE_KEY_BASE64", "").strip()
+            or getattr(settings, "GITHUB_PRIVATE_KEY_PATH", "").strip()
+        )
 
     @classmethod
     def is_configured(cls) -> bool:
         return bool(
             settings.GITHUB_APP_ID.strip()
-            and settings.GITHUB_PRIVATE_KEY.strip()
+            and cls._has_private_key_material()
             and settings.GITHUB_APP_SLUG.strip()
         )
 
     @classmethod
+    def get_configuration_issue(cls) -> Optional[str]:
+        """Returns a human-readable configuration error if GitHub App credentials are incomplete or malformed."""
+        if not settings.GITHUB_APP_ID.strip():
+            return "GITHUB_APP_ID is not configured on this server."
+        if not settings.GITHUB_APP_SLUG.strip():
+            return "GITHUB_APP_SLUG is not configured on this server."
+        if not cls._has_private_key_material():
+            return "GITHUB_PRIVATE_KEY is not configured on this server."
+        try:
+            cls._normalize_private_key()
+        except BadRequestException as exc:
+            return exc.message
+        return None
+
+    @classmethod
     def _normalize_private_key(cls) -> str:
-        raw = settings.GITHUB_PRIVATE_KEY.strip()
+        raw = ""
+        key_path = getattr(settings, "GITHUB_PRIVATE_KEY_PATH", "").strip()
+        if key_path:
+            p = Path(key_path)
+            if not p.is_file():
+                raise BadRequestException("Configured GITHUB_PRIVATE_KEY_PATH file does not exist.")
+            raw = p.read_text(encoding="utf-8")
+
+        if not raw:
+            b64 = getattr(settings, "GITHUB_PRIVATE_KEY_BASE64", "").strip()
+            if b64:
+                try:
+                    raw = base64.b64decode(b64).decode("utf-8")
+                except Exception:
+                    raise BadRequestException("Configured GITHUB_PRIVATE_KEY_BASE64 is not valid base64 PEM data.")
+
+        if not raw:
+            raw = settings.GITHUB_PRIVATE_KEY.strip()
+
         if not raw:
             raise BadRequestException("GitHub App private key is not configured on this server.")
         if (raw.startswith('"') and raw.endswith('"')) or (raw.startswith("'") and raw.endswith("'")):
@@ -71,6 +150,11 @@ class GitHubAppService:
         normalized = raw.replace("\\r\\n", "\n").replace("\\n", "\n").strip()
         if "-----BEGIN" not in normalized:
             raise BadRequestException("Configured GITHUB_PRIVATE_KEY is not a valid PEM private key.")
+        if "-----END" not in normalized:
+            raise BadRequestException(
+                "Configured GITHUB_PRIVATE_KEY appears truncated (missing -----END). "
+                "Store multi-line PEM keys on a single line using \\n escapes or GITHUB_PRIVATE_KEY_BASE64."
+            )
         return normalized
 
     @classmethod
@@ -326,6 +410,13 @@ class GitHubAppService:
         scope_summary = ", ".join(sorted(f"{k}:{v}" for k, v in permissions.items()))[:255]
 
         conn_repo = GitHubConnectionRepository(session)
+        existing_for_install = await conn_repo.get_by_installation_id(str(installation_id))
+        for other in existing_for_install:
+            if other.user_id != user_id and other.connection_status == "connected":
+                raise ForbiddenException(
+                    "This GitHub App installation is already connected to another RepoMind account."
+                )
+
         conn = await conn_repo.upsert(
             user_id=user_id,
             github_user_id=gh_user_id,
@@ -351,6 +442,8 @@ class GitHubAppService:
         )
         await session.commit()
         await session.refresh(conn)
+        with cls._token_cache_lock:
+            cls._token_cache[str(installation_id)] = (token, expires_at)
         return conn
 
     @classmethod
@@ -364,6 +457,7 @@ class GitHubAppService:
         """Refreshes an expired or missing installation access token for an existing connection."""
         if not conn.installation_id:
             return None
+        cls.clear_token_cache(conn.installation_id)
         try:
             token, expires_at, token_meta = await cls.create_installation_access_token(conn.installation_id)
             conn.encrypted_access_token = encrypt_secret(token)
@@ -375,6 +469,8 @@ class GitHubAppService:
             if token_meta.get("permissions"):
                 conn.permissions_json = json.dumps(token_meta["permissions"])
             await session.commit()
+            with cls._token_cache_lock:
+                cls._token_cache[str(conn.installation_id)] = (token, expires_at)
             return token
         except ForbiddenException as exc:
             conn.connection_status = "revoked"
@@ -382,6 +478,7 @@ class GitHubAppService:
             conn.encrypted_access_token = None
             conn.expires_at = None
             await session.commit()
+            cls.clear_token_cache(conn.installation_id)
             if raise_on_error:
                 raise
             return None
@@ -434,6 +531,7 @@ class GitHubAppService:
 
         if conn.auth_type == "github_app" and conn.installation_id:
             if conn.connection_status in ("revoked", "suspended", "disconnected"):
+                cls.clear_token_cache(conn.installation_id)
                 if raise_on_error:
                     raise ForbiddenException(
                         conn.last_error
@@ -442,6 +540,12 @@ class GitHubAppService:
                 return None
 
             now = datetime.now(timezone.utc)
+            if not force_refresh:
+                with cls._token_cache_lock:
+                    cached = cls._token_cache.get(str(conn.installation_id))
+                    if cached and cached[1] > now + timedelta(seconds=cls.TOKEN_REFRESH_BUFFER_SECONDS):
+                        return cached[0]
+
             expires_at = _ensure_utc(conn.expires_at)
             if (
                 not force_refresh
@@ -451,6 +555,8 @@ class GitHubAppService:
             ):
                 decrypted = decrypt_secret(conn.encrypted_access_token)
                 if decrypted:
+                    with cls._token_cache_lock:
+                        cls._token_cache[str(conn.installation_id)] = (decrypted, expires_at)
                     return decrypted
 
             return await cls.refresh_user_installation_token(
@@ -461,6 +567,37 @@ class GitHubAppService:
         if conn.encrypted_access_token:
             return decrypt_secret(conn.encrypted_access_token)
         return None
+
+    @classmethod
+    async def execute_with_token_refresh(
+        cls,
+        session: AsyncSession,
+        user_id: str,
+        operation: Callable[[Optional[str]], Awaitable[Any]],
+        *,
+        raise_on_error: bool = False,
+    ) -> Any:
+        """
+        Executes an async GitHub operation with the user's token and retries
+        exactly once after refreshing the installation token on HTTP 401.
+        """
+        token = await cls.get_access_token_for_user(
+            session, user_id, raise_on_error=raise_on_error
+        )
+        try:
+            return await operation(token)
+        except UnauthorizedException:
+            if not token:
+                raise
+            refreshed = await cls.get_access_token_for_user(
+                session,
+                user_id,
+                raise_on_error=raise_on_error,
+                force_refresh=True,
+            )
+            if not refreshed:
+                raise
+            return await operation(refreshed)
 
     @classmethod
     def verify_webhook_signature(

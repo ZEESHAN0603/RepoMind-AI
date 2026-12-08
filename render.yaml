@@ -44,3 +44,27 @@ services:
         value: "2048"
       - key: NVIDIA_RERANK_ENABLED
         value: "true"
+      - key: FRONTEND_URL
+        value: https://repomind-ai-beta.vercel.app
+      - key: GITHUB_APP_ID
+        sync: false
+      - key: GITHUB_APP_SLUG
+        sync: false
+      - key: GITHUB_PRIVATE_KEY
+        sync: false
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: GITHUB_TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: B2_ENDPOINT_URL
+        sync: false
+      - key: B2_REGION
+        value: us-west-004
+      - key: B2_BUCKET_NAME
+        sync: false
+      - key: B2_KEY_ID
+        sync: false
+      - key: B2_APPLICATION_KEY
+        sync: false
+      - key: B2_KEY_PREFIX
+        value: repomind

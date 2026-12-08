@@ -130,6 +130,6 @@ def test_alembic_migration_chain_and_head():
         visited.append(current)
 
     assert len(visited) == len(revisions), f"Disconnected migrations detected! Visited {len(visited)} of {len(revisions)}"
-    assert current == "f1a2b3c4d5e6", f"Expected head revision to be f1a2b3c4d5e6, got {current}"
+    assert current == "h3c4d5e6f7a8", f"Expected head revision to be h3c4d5e6f7a8, got {current}"
 
 

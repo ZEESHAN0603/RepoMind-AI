@@ -17,6 +17,10 @@ EXTENSION_LANGUAGE_MAP: Dict[str, str] = {
     ".jsx": "JavaScript",
     ".ts": "TypeScript",
     ".tsx": "TypeScript",
+    ".mts": "TypeScript",
+    ".cts": "TypeScript",
+    ".vue": "Vue",
+    ".svelte": "Svelte",
     ".java": "Java",
     ".go": "Go",
     ".rs": "Rust",
@@ -32,6 +36,15 @@ EXTENSION_LANGUAGE_MAP: Dict[str, str] = {
     ".kt": "Kotlin",
     ".kts": "Kotlin",
     ".scala": "Scala",
+    ".dart": "Dart",
+    ".lua": "Lua",
+    ".r": "R",
+    ".ex": "Elixir",
+    ".exs": "Elixir",
+    ".tf": "HCL",
+    ".graphql": "GraphQL",
+    ".gql": "GraphQL",
+    ".proto": "Protocol Buffers",
     ".sh": "Shell",
     ".bash": "Shell",
     ".zsh": "Shell",
@@ -65,8 +78,52 @@ BINARY_EXTENSIONS: Set[str] = {
 }
 
 
+LOCKFILE_NAMES: Set[str] = {
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lock",
+    "bun.lockb",
+    "poetry.lock",
+    "pipfile.lock",
+    "cargo.lock",
+    "composer.lock",
+    "gemfile.lock",
+    "uv.lock",
+    "go.sum",
+}
+
+GENERATED_FILE_SUFFIXES: Tuple[str, ...] = (
+    ".min.js",
+    ".min.css",
+    ".bundle.js",
+    ".chunk.js",
+    ".js.map",
+    ".css.map",
+    ".d.ts",
+)
+
+
 class DiscoveryService:
     """Recursively discovers repository files and builds metadata indexes."""
+
+    @classmethod
+    def is_ignored_for_language_stats(cls, rel_path: str) -> bool:
+        """Returns True for lockfiles, minified/generated assets, and vendored/build paths."""
+        norm = rel_path.replace("\\", "/").strip("/")
+        if not norm:
+            return True
+        parts = norm.split("/")
+        ignored_dirs = set(settings.DEFAULT_IGNORE_DIRS)
+        if any(p in ignored_dirs or p.startswith(".git") for p in parts[:-1]):
+            return True
+        filename_lower = parts[-1].lower()
+        if filename_lower in LOCKFILE_NAMES:
+            return True
+        if filename_lower.endswith(GENERATED_FILE_SUFFIXES):
+            return True
+        return False
 
     @classmethod
     def is_binary_file(cls, file_path: Path) -> bool:

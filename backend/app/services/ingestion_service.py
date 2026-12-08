@@ -6,7 +6,7 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt_secret
-from app.core.exceptions import BadRequestException, NotFoundException
+from app.core.exceptions import BadRequestException, NotFoundException, UnauthorizedException
 from app.core.logging import logger
 from app.db.session import async_session_maker
 from app.models.ingestion_job import RepositoryIngestionJob
@@ -95,6 +95,7 @@ class IngestionService:
                 )
 
                 # Stage 2: Acquisition (GitHub download or ZIP extraction)
+                github_languages: dict[str, int] = {}
                 if repo.source_type.startswith("github"):
                     await job_repo.update_progress(job, "cloning", "Fetching repository from GitHub", 25)
                     await session.commit()
@@ -102,53 +103,70 @@ class IngestionService:
                     owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
 
                     # Check for authenticated GitHub App installation token (auto-refreshed) or legacy PAT/OAuth
-                    access_token = await GitHubAppService.get_access_token_for_user(
+                    async def _fetch_github_repo_and_archive(access_token: Optional[str]) -> None:
+                        nonlocal github_languages
+                        # Update metadata & branches
+                        try:
+                            meta = await GitHubService.get_repository_metadata(owner, repo_name, access_token)
+                            repo.visibility = meta.get("visibility", repo.visibility)
+                            repo.description = meta.get("description") or repo.description
+                            if not repo.default_branch or repo.default_branch == "main":
+                                repo.default_branch = meta.get("default_branch", "main")
+                        except UnauthorizedException:
+                            raise
+                        except Exception as e:
+                            logger.warning("Could not refresh GitHub metadata during ingestion: %s", e)
+
+                        try:
+                            github_languages = await GitHubService.get_repository_languages(
+                                owner, repo_name, access_token
+                            )
+                        except UnauthorizedException:
+                            raise
+                        except Exception as e:
+                            logger.warning("Could not fetch GitHub languages during ingestion: %s", e)
+
+                        # Retrieve branches
+                        branches_data = await GitHubService.get_repository_branches(owner, repo_name, access_token)
+                        if branches_data:
+                            branch_entities = [
+                                RepositoryBranch(
+                                    repository_id=repo.id,
+                                    name=b["name"],
+                                    commit_sha=b.get("commit_sha"),
+                                    is_default=(b["name"] == repo.default_branch),
+                                )
+                                for b in branches_data
+                            ]
+                            await file_repo.replace_branches(repo.id, branch_entities)
+
+                        # Fetch commit SHA for target branch
+                        target_branch = repo.default_branch or "main"
+                        commit_sha = await GitHubService.get_latest_commit_sha(owner, repo_name, target_branch, access_token)
+                        if commit_sha:
+                            repo.current_commit_sha = commit_sha
+
+                        # Download archive streamingly
+                        nonlocal temp_dir
+                        if temp_dir is None:
+                            temp_dir = self.workspace_service.create_temp_dir("github_")
+                        temp_zip = temp_dir / "repo.zip"
+
+                        await GitHubService.download_archive(
+                            owner=owner,
+                            repo=repo_name,
+                            branch=target_branch,
+                            destination_zip_path=temp_zip,
+                            access_token=access_token,
+                        )
+
+                    await GitHubAppService.execute_with_token_refresh(
                         session,
                         user_id,
+                        _fetch_github_repo_and_archive,
                         raise_on_error=(repo.visibility == "private"),
                     )
-
-                    # Update metadata & branches
-                    try:
-                        meta = await GitHubService.get_repository_metadata(owner, repo_name, access_token)
-                        repo.visibility = meta.get("visibility", repo.visibility)
-                        repo.description = meta.get("description") or repo.description
-                        if not repo.default_branch or repo.default_branch == "main":
-                            repo.default_branch = meta.get("default_branch", "main")
-                    except Exception as e:
-                        logger.warning("Could not refresh GitHub metadata during ingestion: %s", e)
-
-                    # Retrieve branches
-                    branches_data = await GitHubService.get_repository_branches(owner, repo_name, access_token)
-                    if branches_data:
-                        branch_entities = [
-                            RepositoryBranch(
-                                repository_id=repo.id,
-                                name=b["name"],
-                                commit_sha=b.get("commit_sha"),
-                                is_default=(b["name"] == repo.default_branch),
-                            )
-                            for b in branches_data
-                        ]
-                        await file_repo.replace_branches(repo.id, branch_entities)
-
-                    # Fetch commit SHA for target branch
-                    target_branch = repo.default_branch or "main"
-                    commit_sha = await GitHubService.get_latest_commit_sha(owner, repo_name, target_branch, access_token)
-                    if commit_sha:
-                        repo.current_commit_sha = commit_sha
-
-                    # Download archive streamingly
-                    temp_dir = self.workspace_service.create_temp_dir("github_")
                     temp_zip = temp_dir / "repo.zip"
-
-                    await GitHubService.download_archive(
-                        owner=owner,
-                        repo=repo_name,
-                        branch=target_branch,
-                        destination_zip_path=temp_zip,
-                        access_token=access_token,
-                    )
 
                     await job_repo.update_progress(job, "extracting", "Safely extracting repository archive", 40)
                     await session.commit()
@@ -183,10 +201,28 @@ class IngestionService:
                 await file_repo.delete_files_by_repo(repo.id)
                 await file_repo.save_files_batch(files)
 
-                # Create baseline workspace snapshot for version comparisons
+                # Create baseline & commit-SHA workspace snapshots and persist verified snapshot to Backblaze B2
                 try:
-                    self.workspace_service.create_snapshot(user_id=user_id, repository_id=repo.id, snapshot_id="baseline")
-                    await self.workspace_service.persist_snapshot(user_id=user_id, repository_id=repo.id, snapshot_id="baseline")
+                    snap_id = repo.current_commit_sha or "baseline"
+                    self.workspace_service.create_snapshot(user_id=user_id, repository_id=repo.id, snapshot_id=snap_id)
+                    if snap_id != "baseline":
+                        self.workspace_service.create_snapshot(user_id=user_id, repository_id=repo.id, snapshot_id="baseline")
+                    snapshot_record = await self.workspace_service.persist_verified_snapshot(
+                        session,
+                        user_id=user_id,
+                        repository_id=repo.id,
+                        commit_sha=repo.current_commit_sha,
+                        snapshot_id=snap_id,
+                    )
+                    if self.workspace_service.object_storage.is_configured and (
+                        snapshot_record is None or snapshot_record.status != "completed"
+                    ):
+                        detail = (
+                            snapshot_record.error_message
+                            if snapshot_record and snapshot_record.error_message
+                            else "snapshot missing or verification did not complete"
+                        )
+                        raise RuntimeError(f"Backblaze B2 snapshot persistence failed: {detail}")
                     from app.repositories.update_repository import UpdateRepository
                     from app.models.repository_version import RepositoryVersion
                     up_repo = UpdateRepository(session)
@@ -200,13 +236,19 @@ class IngestionService:
                         )
                         await up_repo.create_version(base_version)
                 except Exception as snap_ex:
+                    if self.workspace_service.object_storage.is_configured:
+                        raise
                     logger.warning("Could not create baseline workspace snapshot: %s", snap_ex)
 
                 # Stage 4: Technology, Language & Framework Detection
                 await job_repo.update_progress(job, "analyzing", "Detecting languages and frameworks", 80)
                 await session.commit()
 
-                languages = TechnologyDetectionService.calculate_language_distribution(files, repo.id)
+                languages = TechnologyDetectionService.calculate_language_distribution(
+                    files,
+                    repo.id,
+                    github_languages=github_languages or None,
+                )
                 await file_repo.replace_languages(repo.id, languages)
 
                 manifests = TechnologyDetectionService.detect_manifests(workspace_dir, repo.id)
@@ -256,16 +298,20 @@ class IngestionService:
 
                 # Re-fetch job and repo in fresh transaction to record failure
                 try:
-                    job.retry_count += 1
-                    await job_repo.update_progress(
-                        job=job,
-                        status="failed",
-                        stage="Ingestion failed",
-                        percent=job.progress_percent,
-                        error_message=error_msg,
-                    )
-                    repo.status = "failed"
-                    await repo_repo.update(repo)
+                    job = await job_repo.get_by_id(job_id)
+                    repo = await repo_repo.get_by_id(repository_id)
+                    if job:
+                        job.retry_count += 1
+                        await job_repo.update_progress(
+                            job=job,
+                            status="failed",
+                            stage="Ingestion failed",
+                            percent=job.progress_percent,
+                            error_message=error_msg[:1000],
+                        )
+                    if repo:
+                        repo.status = "failed"
+                        await repo_repo.update(repo)
                     await session.commit()
                 except Exception as inner_ex:
                     logger.error("Failed to persist job failure state: %s", inner_ex)

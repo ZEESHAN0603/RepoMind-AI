@@ -21,6 +21,7 @@ from app.models.repository_branch import RepositoryBranch
 from app.models.repository_file import RepositoryFile
 from app.models.repository_language import RepositoryLanguage
 from app.models.repository_manifest import RepositoryDependencyManifest
+from app.models.repository_snapshot import RepositorySnapshot
 from app.models.repository_version import RepositoryVersion
 from app.models.repository_update_run import RepositoryUpdateRun
 from app.models.version_file_change import VersionFileChange
@@ -39,6 +40,7 @@ __all__ = [
     "RepositoryFile",
     "RepositoryLanguage",
     "RepositoryDependencyManifest",
+    "RepositorySnapshot",
     "RepositoryIngestionJob",
     "GitHubConnection",
     "GitHubAuthorizedRepository",

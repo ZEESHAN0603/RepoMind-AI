@@ -19,11 +19,12 @@ class Settings(BaseSettings):
 
     # URLs & CORS
     BACKEND_URL: str = "http://localhost:8000"
-    FRONTEND_URL: str = "http://localhost:5173"
+    FRONTEND_URL: str = "http://localhost:3000"
     ALLOWED_ORIGINS: Union[List[str], str] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
-        "http://localhost:3000",
     ]
 
     # Database Configuration (Supabase Managed PostgreSQL)
@@ -62,10 +63,14 @@ class Settings(BaseSettings):
     B2_KEY_ID: str = ""
     B2_APPLICATION_KEY: str = ""
     B2_KEY_PREFIX: str = "repomind"
+    B2_MAX_FILE_SIZE_BYTES: int = 2097152  # 2 MB per source file
+    B2_MAX_SNAPSHOT_SIZE_BYTES: int = 104857600  # 100 MB per snapshot archive
 
     # GitHub Integration (GitHub App + legacy OAuth/PAT fallback)
     GITHUB_APP_ID: str = ""
     GITHUB_PRIVATE_KEY: str = ""
+    GITHUB_PRIVATE_KEY_BASE64: str = ""
+    GITHUB_PRIVATE_KEY_PATH: str = ""
     GITHUB_APP_SLUG: str = ""
     GITHUB_WEBHOOK_SECRET: str = ""
     GITHUB_CLIENT_ID: str = ""
@@ -81,8 +86,20 @@ class Settings(BaseSettings):
         "__pycache__",
         "dist",
         "build",
+        "out",
         ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".cache",
         "coverage",
+        "vendor",
+        "target",
+        "bin",
+        "obj",
+        "site-packages",
+        ".mypy_cache",
+        ".ruff_cache",
         ".pytest_cache",
         ".idea",
         ".vscode",

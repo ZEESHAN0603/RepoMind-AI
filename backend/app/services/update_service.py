@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.crypto import decrypt_secret
-from app.core.exceptions import BadRequestException, NotFoundException
+from app.core.exceptions import AppException, BadRequestException, NotFoundException
 from app.core.logging import logger
 from app.models.repository import Repository
 from app.models.repository_update_run import RepositoryUpdateRun
@@ -75,7 +75,14 @@ class UpdateService:
         runs = await update_repo.list_update_runs_by_repo(repository_id, limit=50)
         versions = await update_repo.list_versions_by_repo(repository_id, limit=50)
 
-        # Deduplicate runs by target_commit_sha, preferring runs with actual file changes
+        # Deduplicate runs by target_commit_sha, preferring runs with actual file changes and completed AI summary
+        def _run_rank(r: RepositoryUpdateRun) -> Tuple[int, int, datetime]:
+            return (
+                1 if r.total_files_changed > 0 else 0,
+                1 if r.ai_summary_status == "completed" else 0,
+                r.created_at,
+            )
+
         deduped_by_sha: Dict[str, RepositoryUpdateRun] = {}
         runs_without_sha: List[RepositoryUpdateRun] = []
         for r in runs:
@@ -84,9 +91,7 @@ class UpdateService:
                 runs_without_sha.append(r)
                 continue
             existing = deduped_by_sha.get(sha_key)
-            if not existing:
-                deduped_by_sha[sha_key] = r
-            elif existing.total_files_changed == 0 and r.total_files_changed > 0:
+            if not existing or _run_rank(r) > _run_rank(existing):
                 deduped_by_sha[sha_key] = r
 
         deduped_runs = sorted(
@@ -95,37 +100,57 @@ class UpdateService:
             reverse=True,
         )
 
+        gh_owner_repo: Optional[Tuple[str, str]] = None
+        if repo.source_type.startswith("github") and repo.repository_url:
+            try:
+                gh_owner_repo = GitHubService.parse_github_url(repo.repository_url)
+            except Exception:
+                gh_owner_repo = None
+
         run_by_sha: Dict[str, str] = {}
         for r in deduped_runs:
-            if r.target_commit_sha and r.target_commit_sha not in run_by_sha:
-                run_by_sha[r.target_commit_sha] = r.id
-            elif r.target_version and r.target_version.commit_sha and r.target_version.commit_sha not in run_by_sha:
-                run_by_sha[r.target_version.commit_sha] = r.id
+            sha_val = r.target_commit_sha or (r.target_version.commit_sha if r.target_version else None)
+            if sha_val and sha_val not in run_by_sha:
+                run_by_sha[sha_val] = r.id
 
         # Check for remote updates & fetch commit history if GitHub
         latest_remote_sha = None
         has_pending = False
         remote_check_failed = False
         remote_check_error = None
+        remote_retry_after_seconds: Optional[int] = None
+        remote_reset_at: Optional[str] = None
         commit_history: List[Dict[str, Any]] = []
         has_more_commits = False
 
-        if repo.source_type.startswith("github") and repo.repository_url:
+        if gh_owner_repo:
+            owner, repo_name = gh_owner_repo
+            target_branch = repo.default_branch or "main"
             try:
-                owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
-                target_branch = repo.default_branch or "main"
-                access_token = await self._get_github_token(
-                    session, user_id, raise_on_error=(repo.visibility == "private")
+                async def _fetch_history(token: Optional[str]) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+                    commits_batch = await GitHubService.list_recent_commits(
+                        owner,
+                        repo_name,
+                        branch=target_branch,
+                        limit=per_page,
+                        access_token=token,
+                        page=page,
+                    )
+                    if page == 1 and commits_batch:
+                        latest_sha = commits_batch[0]["sha"]
+                    else:
+                        latest_sha = await GitHubService.get_latest_commit_sha(
+                            owner, repo_name, target_branch, access_token=token
+                        )
+                    return commits_batch, latest_sha
+
+                raw_commits, latest_remote_sha = await GitHubAppService.execute_with_token_refresh(
+                    session,
+                    user_id,
+                    _fetch_history,
+                    raise_on_error=(repo.visibility == "private"),
                 )
 
-                raw_commits = await GitHubService.list_recent_commits(
-                    owner,
-                    repo_name,
-                    branch=target_branch,
-                    limit=per_page,
-                    access_token=access_token,
-                    page=page,
-                )
                 for c in raw_commits:
                     sha = c.get("sha") or ""
                     commit_history.append({
@@ -140,32 +165,70 @@ class UpdateService:
                     })
                 has_more_commits = len(raw_commits) >= per_page
 
-                if page == 1 and commit_history:
-                    latest_remote_sha = commit_history[0]["sha"]
-                else:
-                    latest_remote_sha = await GitHubService.get_latest_commit_sha(
-                        owner, repo_name, target_branch, access_token=access_token
-                    )
-
                 if not latest_remote_sha:
                     remote_check_failed = True
                     remote_check_error = "Unable to verify latest remote commit from GitHub."
                 elif repo.current_commit_sha and latest_remote_sha != repo.current_commit_sha:
                     has_pending = True
+            except AppException as e:
+                logger.warning("Could not check remote GitHub history: %s", e.message)
+                remote_check_failed = True
+                remote_check_error = e.message
+                if isinstance(e.details, dict):
+                    remote_retry_after_seconds = e.details.get("retry_after_seconds")
+                    remote_reset_at = e.details.get("reset_at")
             except Exception as e:
                 logger.warning("Could not check remote GitHub history: %s", e)
                 remote_check_failed = True
                 remote_check_error = str(e)
 
+        commit_url_map = {c["sha"]: c.get("html_url") for c in commit_history if c.get("sha")}
+        enriched_runs: List[Dict[str, Any]] = []
+        for r in deduped_runs:
+            sha_val = r.target_commit_sha or (r.target_version.commit_sha if r.target_version else None)
+            tv_source = r.target_version.source_type if r.target_version else None
+            is_gh_commit = bool(
+                gh_owner_repo
+                and sha_val
+                and (tv_source == "github_commit" or (tv_source is None and len(sha_val) >= 7))
+            )
+            commit_url: Optional[str] = None
+            if is_gh_commit and sha_val and gh_owner_repo:
+                commit_url = commit_url_map.get(sha_val) or f"https://github.com/{gh_owner_repo[0]}/{gh_owner_repo[1]}/commit/{sha_val}"
+
+            enriched_runs.append({
+                "id": r.id,
+                "repository_id": r.repository_id,
+                "base_version_id": r.base_version_id,
+                "target_version_id": r.target_version_id,
+                "base_commit_sha": r.base_commit_sha,
+                "target_commit_sha": r.target_commit_sha,
+                "status": r.status,
+                "total_files_changed": r.total_files_changed,
+                "total_symbols_changed": r.total_symbols_changed,
+                "total_additions": r.total_additions,
+                "total_deletions": r.total_deletions,
+                "ai_summary_status": r.ai_summary_status,
+                "analyzed_at": r.analyzed_at,
+                "created_at": r.created_at,
+                "is_github_commit": is_gh_commit,
+                "commit_html_url": commit_url,
+                "base_version": r.base_version,
+                "target_version": r.target_version,
+            })
+
         return {
             "repository_id": repository_id,
+            "source_type": repo.source_type,
             "current_commit_sha": repo.current_commit_sha,
             "latest_remote_sha": latest_remote_sha or repo.current_commit_sha,
             "has_pending_updates": has_pending,
             "remote_check_failed": remote_check_failed,
             "remote_check_error": remote_check_error,
-            "total_runs": len(deduped_runs),
-            "update_runs": deduped_runs,
+            "remote_retry_after_seconds": remote_retry_after_seconds,
+            "remote_reset_at": remote_reset_at,
+            "total_runs": len(enriched_runs),
+            "update_runs": enriched_runs,
             "versions": versions,
             "commit_history": commit_history,
             "commit_history_page": page,
@@ -252,16 +315,31 @@ class UpdateService:
             target_version = await update_repo.get_version_by_id(target_version_id)
         elif target_commit_sha:
             target_version = await update_repo.get_version_by_commit(repository_id, target_commit_sha)
+            commit_meta: Dict[str, Any] = prefetched_commit_meta
+            if (
+                (not target_version or not target_version.commit_message or not target_version.author_name)
+                and not commit_meta
+                and repo.source_type.startswith("github")
+                and repo.repository_url
+            ):
+                try:
+                    owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
+                    commit_meta = await GitHubService.get_commit_details(
+                        owner, repo_name, target_commit_sha, access_token=access_token
+                    )
+                except Exception:
+                    commit_meta = {}
+
+            parsed_ts: Optional[datetime] = None
+            if commit_meta.get("commit_timestamp"):
+                try:
+                    parsed_ts = datetime.fromisoformat(
+                        str(commit_meta["commit_timestamp"]).replace("Z", "+00:00")
+                    )
+                except Exception:
+                    parsed_ts = None
+
             if not target_version:
-                commit_meta: Dict[str, Any] = prefetched_commit_meta
-                if not commit_meta and repo.source_type.startswith("github") and repo.repository_url:
-                    try:
-                        owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
-                        commit_meta = await GitHubService.get_commit_details(
-                            owner, repo_name, target_commit_sha, access_token=access_token
-                        )
-                    except Exception:
-                        commit_meta = {}
                 target_version = RepositoryVersion(
                     repository_id=repository_id,
                     version_tag=f"commit:{target_commit_sha[:7]}",
@@ -269,9 +347,19 @@ class UpdateService:
                     commit_message=commit_meta.get("message"),
                     author_name=commit_meta.get("author_name"),
                     author_email=commit_meta.get("author_email"),
+                    commit_timestamp=parsed_ts,
                     source_type="github_commit" if repo.source_type.startswith("github") else "snapshot",
                 )
                 target_version = await update_repo.create_version(target_version)
+            else:
+                if not target_version.commit_message and commit_meta.get("message"):
+                    target_version.commit_message = commit_meta.get("message")
+                if not target_version.author_name and commit_meta.get("author_name"):
+                    target_version.author_name = commit_meta.get("author_name")
+                if not target_version.author_email and commit_meta.get("author_email"):
+                    target_version.author_email = commit_meta.get("author_email")
+                if not target_version.commit_timestamp and parsed_ts:
+                    target_version.commit_timestamp = parsed_ts
         else:
             # Default to latest known or workspace snapshot
             target_tag = f"commit:{repo.current_commit_sha[:7]}" if repo.current_commit_sha else f"snapshot:{datetime.now(timezone.utc).strftime('%Y%m%d%H%M')}"
@@ -693,11 +781,13 @@ class UpdateService:
             raise BadRequestException("Live commit preview is only available for GitHub repositories")
 
         owner, repo_name = GitHubService.parse_github_url(repo.repository_url)
-        access_token = await self._get_github_token(
-            session, user_id, raise_on_error=(repo.visibility == "private")
-        )
-        details = await GitHubService.get_commit_details(
-            owner, repo_name, commit_sha, access_token=access_token
+        details = await GitHubAppService.execute_with_token_refresh(
+            session,
+            user_id,
+            lambda token: GitHubService.get_commit_details(
+                owner, repo_name, commit_sha, access_token=token
+            ),
+            raise_on_error=(repo.visibility == "private"),
         )
         if not details:
             raise NotFoundException(f"Commit {commit_sha} details could not be retrieved from GitHub")

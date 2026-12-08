@@ -67,7 +67,7 @@ export interface UpdatesService {
     totalAdditions: number;
     totalDeletions: number;
     totalFiles: number;
-    fileChanges: import('@/types').ChangedFileItem[];
+    fileChanges: import('@/types').CommitDiffFile[];
   }>;
   deleteUpdateRun?(repositoryId: string, runId: string): Promise<void>;
   generateExplanation?(repositoryId: string, runId: string, focus?: string): Promise<string>;

@@ -7,11 +7,12 @@ export function AuthGuard() {
   const location = useLocation();
 
   if (!isAuthenticated) {
+    const returnTo = `${location.pathname}${location.search}${location.hash}`;
     return (
       <Navigate
         to={APP_ROUTES.LOGIN}
         replace
-        state={{ from: location.pathname }}
+        state={{ from: returnTo }}
       />
     );
   }

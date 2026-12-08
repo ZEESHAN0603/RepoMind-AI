@@ -111,6 +111,8 @@ class RepositoryResponse(BaseModel):
     last_analyzed_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
+    primary_language: Optional[str] = None
+    languages: List[RepositoryLanguageResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -170,6 +172,27 @@ class RepositoryOverviewResponse(BaseModel):
     size_bytes: int = 0
 
 
+class RepositorySnapshotResponse(BaseModel):
+    id: str
+    repository_id: str
+    commit_sha: Optional[str] = None
+    snapshot_tag: str
+    storage_provider: str
+    bucket_name: Optional[str] = None
+    object_key: str
+    checksum_sha256: Optional[str] = None
+    archive_size_bytes: int = 0
+    source_size_bytes: int = 0
+    file_count: int = 0
+    excluded_file_count: int = 0
+    status: str
+    error_message: Optional[str] = None
+    completed_at: Optional[datetime] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class GitHubAuthorizedRepoItem(BaseModel):
     id: str
     github_repo_id: str
@@ -201,6 +224,7 @@ class GitHubStatusResponse(BaseModel):
     authorized_repositories: List[GitHubAuthorizedRepoItem] = []
     manage_installation_url: Optional[str] = None
     app_configured: bool = False
+    app_config_error: Optional[str] = None
 
 
 class GitHubConnectUrlResponse(BaseModel):
@@ -210,7 +234,7 @@ class GitHubConnectUrlResponse(BaseModel):
 
 class GitHubAppCallbackRequest(BaseModel):
     installation_id: str = Field(..., min_length=1, max_length=100)
-    state: str = Field(..., min_length=1, max_length=2000)
+    state: Optional[str] = Field(None, max_length=2000)
     setup_action: Optional[str] = Field(None, max_length=50)
 
 

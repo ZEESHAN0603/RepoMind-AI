@@ -44,7 +44,15 @@ def test_token_encryption():
 
 
 @pytest.mark.asyncio
-async def test_github_oauth_endpoints(client: AsyncClient):
+async def test_github_oauth_endpoints(client: AsyncClient, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "GITHUB_APP_ID", "")
+    monkeypatch.setattr(settings, "GITHUB_APP_SLUG", "")
+    monkeypatch.setattr(settings, "GITHUB_PRIVATE_KEY", "")
+    monkeypatch.setattr(settings, "GITHUB_PRIVATE_KEY_BASE64", "")
+    monkeypatch.setattr(settings, "GITHUB_PRIVATE_KEY_PATH", "")
+
     # Register & login
     await client.post(
         "/api/v1/auth/register",

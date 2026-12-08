@@ -84,6 +84,7 @@ export type UpdateEntryType = 'analyzed_run' | 'github_commit';
 export interface CommitUpdateRecord {
   runId?: string;
   updateType?: UpdateEntryType;
+  isGitHubCommit?: boolean;
   sha: string;
   shortSha: string;
   message: string;
@@ -102,6 +103,8 @@ export interface RepositoryUpdatesData {
   hasPendingUpdates: boolean;
   remoteCheckFailed?: boolean;
   remoteCheckError?: string | null;
+  remoteRetryAfterSeconds?: number | null;
+  remoteResetAt?: string | null;
   totalRuns?: number;
   commitHistoryPage?: number;
   commitHistoryPerPage?: number;
