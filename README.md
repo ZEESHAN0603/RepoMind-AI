@@ -59,6 +59,19 @@ Copy `backend/.env.example` to `backend/.env` and configure:
 - `NVIDIA_EMBEDDING_MODEL=nvidia/nemotron-3.5-embed-1b`
 - `NVIDIA_RERANK_MODEL=nvidia/nemotron-3.5-rerank-1b`
 - `NVIDIA_EMBEDDING_DIMENSION=2048`
+- `GITHUB_APP_ID` — GitHub App ID (backend only)
+- `GITHUB_APP_SLUG` — GitHub App URL slug (e.g. `repomind-ai`)
+- `GITHUB_PRIVATE_KEY` — GitHub App PEM private key (backend only, `\n`-escaped or multiline)
+- `GITHUB_WEBHOOK_SECRET` — Optional GitHub App webhook HMAC SHA-256 secret
+
+### GitHub App Configuration
+
+1. In GitHub Developer Settings → **GitHub Apps**, configure:
+   - **Setup URL** (or **Callback URL**): `<FRONTEND_URL>/settings` (e.g. `http://localhost:5173/settings` in local dev, or `https://your-domain/settings` in production). Backend `/api/v1/auth/github/callback` also redirects browser callbacks to `<FRONTEND_URL>/settings`.
+   - **Repository Permissions**: `Contents: Read-only`, `Metadata: Read-only`.
+   - **Webhook URL** (optional): `<BACKEND_URL>/api/v1/auth/github/webhook` with `installation` and `installation_repositories` events.
+2. Generate a private key (`.pem`) and set `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_PRIVATE_KEY`, and `GITHUB_WEBHOOK_SECRET` in `backend/.env`.
+3. Never expose `GITHUB_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, or installation tokens in `VITE_*` frontend variables.
 
 > **Hosted Free-Tier & Production Notice**: NVIDIA's free hosted endpoints (`integrate.api.nvidia.com` / `ai.api.nvidia.com`) are intended for development, prototyping, and testing, and impose rate and credit limits. They do not guarantee production SLAs or unlimited throughput. Production deployments should plan for paid NVIDIA NIM / NVIDIA AI Enterprise licensing or dedicated endpoints.
 

@@ -1,11 +1,13 @@
 import Editor, { type OnMount } from '@monaco-editor/react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
   FileCode,
+  FileWarning,
   Folder,
   FolderOpen,
   Search,
@@ -13,21 +15,46 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ConfidenceBadge } from '@/components/common/ConfidenceBadge';
+import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
-import { SampleDataBanner } from '@/components/common/SampleDataBanner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
+import { getRepositoryRoute } from '@/constants/routes';
 import { cn } from '@/lib/utils';
 import { explorerService } from '@/services';
 import { useThemeStore } from '@/stores/theme.store';
 import type { CodeSymbol, RepositoryFileNode } from '@/types';
 
-const DEFAULT_FILE = 'src/middleware/auth.middleware.ts';
+function findDefaultFile(nodes: RepositoryFileNode[]): string | null {
+  let firstFile: string | null = null;
+  const walk = (list: RepositoryFileNode[]): string | null => {
+    for (const node of list) {
+      if (node.type === 'file') {
+        if (!firstFile) firstFile = node.path;
+        if (node.name.toLowerCase() === 'readme.md') return node.path;
+      } else if (node.children) {
+        const found = walk(node.children);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+  return walk(nodes) ?? firstFile;
+}
+
+function getAncestorFolders(filePath: string): Record<string, boolean> {
+  const parts = filePath.split('/').filter(Boolean);
+  const expanded: Record<string, boolean> = {};
+  for (let i = 1; i < parts.length; i += 1) {
+    expanded[parts.slice(0, i).join('/')] = true;
+  }
+  return expanded;
+}
 
 function filterTree(
   nodes: RepositoryFileNode[],
@@ -56,25 +83,20 @@ function filterTree(
 }
 
 export function ExplorerPage() {
-  const { id = 'repo-cloud-gateway' } = useParams<{ id: string }>();
+  const { id = '' } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const theme = useThemeStore((state) => state.theme);
 
-  const requestedFile = searchParams.get('file') || DEFAULT_FILE;
-  const [openTabs, setOpenTabs] = useState<string[]>([
-    requestedFile,
-    ...(requestedFile !== 'src/routes/proxy.router.ts'
-      ? ['src/routes/proxy.router.ts']
-      : []),
-  ]);
+  const requestedFile = searchParams.get('file') || '';
+  const [openTabs, setOpenTabs] = useState<string[]>(
+    requestedFile ? [requestedFile] : []
+  );
   const [activeFile, setActiveFile] = useState<string>(requestedFile);
   const [fileSearch, setFileSearch] = useState('');
-  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({
-    src: true,
-    'src/routes': true,
-    'src/middleware': true,
-    'src/services': true,
-  });
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>(() =>
+    requestedFile ? getAncestorFolders(requestedFile) : {}
+  );
   const [selectedSymbol, setSelectedSymbol] = useState<CodeSymbol | null>(null);
   const [copied, setCopied] = useState(false);
   const [mobilePanel, setMobilePanel] = useState<'files' | 'code' | 'ai'>('code');
@@ -82,19 +104,42 @@ export function ExplorerPage() {
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
 
   useEffect(() => {
-    const paramFile = searchParams.get('file');
+    const paramFile = searchParams.get('file') || '';
     if (paramFile && paramFile !== activeFile) {
       setActiveFile(paramFile);
       setOpenTabs((prev) =>
         prev.includes(paramFile) ? prev : [...prev, paramFile]
       );
+      setExpandedFolders((prev) => ({
+        ...prev,
+        ...getAncestorFolders(paramFile),
+      }));
     }
   }, [searchParams, activeFile]);
 
   const treeQuery = useQuery({
     queryKey: ['file-tree', id],
     queryFn: () => explorerService.getFileTree(id),
+    enabled: Boolean(id),
   });
+
+  // Auto-select first file when tree loads and no file is active
+  useEffect(() => {
+    const nodes = treeQuery.data;
+    if (!nodes || nodes.length === 0) return;
+
+    if (!activeFile) {
+      const initial = findDefaultFile(nodes);
+      if (initial) {
+        setActiveFile(initial);
+        setOpenTabs((prev) => (prev.includes(initial) ? prev : [initial, ...prev]));
+        setExpandedFolders((prev) => ({
+          ...prev,
+          ...getAncestorFolders(initial),
+        }));
+      }
+    }
+  }, [treeQuery.data, activeFile]);
 
   const fileQuery = useQuery({
     queryKey: ['file-intelligence', id, activeFile],
@@ -114,6 +159,10 @@ export function ExplorerPage() {
   const openFile = (path: string) => {
     setActiveFile(path);
     setOpenTabs((prev) => (prev.includes(path) ? prev : [...prev, path]));
+    setExpandedFolders((prev) => ({
+      ...prev,
+      ...getAncestorFolders(path),
+    }));
     setSearchParams({ file: path }, { replace: true });
     setMobilePanel('code');
   };
@@ -246,8 +295,6 @@ export function ExplorerPage() {
         </div>
       </div>
 
-      <SampleDataBanner />
-
       {/* Three-Panel Workspace */}
       <div className="grid grid-cols-1 overflow-hidden rounded-xl border border-border bg-card lg:h-[680px] lg:grid-cols-12">
         {/* Panel 1: File Explorer */}
@@ -276,6 +323,10 @@ export function ExplorerPage() {
                 <Skeleton className="h-5 w-2/3" />
                 <Skeleton className="h-5 w-4/5" />
               </div>
+            ) : (treeQuery.data?.length ?? 0) === 0 ? (
+              <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+                No indexed files found in this repository yet.
+              </p>
             ) : filteredTree.length === 0 ? (
               <p className="px-3 py-6 text-center text-xs text-muted-foreground">
                 No files match &ldquo;{fileSearch}&rdquo;.
@@ -355,6 +406,26 @@ export function ExplorerPage() {
             </Button>
           </div>
 
+          {/* File Path Breadcrumb & Metadata */}
+          {activeFile && (
+            <div className="flex items-center justify-between gap-2 border-b border-border bg-background/60 px-3 py-1 text-[11px] text-muted-foreground">
+              <span className="truncate font-mono">{activeFile}</span>
+              {fileQuery.data && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                    {fileQuery.data.language}
+                  </span>
+                  {fileQuery.data.lineCount !== undefined && fileQuery.data.lineCount > 0 && (
+                    <span>{fileQuery.data.lineCount} lines</span>
+                  )}
+                  {fileQuery.data.sizeBytes !== undefined && (
+                    <span>{(fileQuery.data.sizeBytes / 1024).toFixed(1)} KB</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Symbols Strip */}
           {fileQuery.data && fileQuery.data.symbols.length > 0 && (
             <div className="flex items-center gap-1.5 overflow-x-auto border-b border-border px-3 py-1.5 text-xs">
@@ -383,8 +454,16 @@ export function ExplorerPage() {
           )}
 
           {/* Monaco Code Editor */}
-          <div className="relative flex-1 min-h-0">
-            {fileQuery.isLoading ? (
+          <div className="relative flex-1 min-h-0 flex flex-col">
+            {!activeFile ? (
+              <div className="flex flex-1 items-center justify-center p-6">
+                <EmptyState
+                  icon={<FileCode className="size-6" />}
+                  title="Select a file to inspect"
+                  description="Choose any file from the repository tree on the left to view its source code and symbols."
+                />
+              </div>
+            ) : fileQuery.isLoading ? (
               <div className="p-4 space-y-2">
                 <Skeleton className="h-4 w-1/2" />
                 <Skeleton className="h-4 w-3/4" />
@@ -393,30 +472,77 @@ export function ExplorerPage() {
             ) : fileQuery.isError ? (
               <div className="p-6">
                 <ErrorState
-                  message="Could not load file contents."
+                  message={
+                    fileQuery.error instanceof Error
+                      ? fileQuery.error.message
+                      : 'Could not load file contents.'
+                  }
                   onRetry={() => fileQuery.refetch()}
                 />
               </div>
+            ) : fileQuery.data?.isBinary ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+                <FileWarning className="size-8 text-muted-foreground" />
+                <p className="text-sm font-medium text-foreground">
+                  Binary file preview not supported
+                </p>
+                <p className="text-xs text-muted-foreground max-w-md">
+                  {fileQuery.data.path} ({fileQuery.data.sizeBytes ?? 0} bytes) is a binary or non-text file.
+                </p>
+              </div>
+            ) : !fileQuery.data?.sourceAvailable ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                <AlertTriangle className="size-8 text-amber-500" />
+                <p className="text-sm font-medium text-foreground">
+                  Source content unavailable
+                </p>
+                <p className="text-xs text-muted-foreground max-w-md">
+                  {fileQuery.data?.sourceUnavailableReason ||
+                    `File metadata is indexed for ${fileQuery.data?.path}, but the raw source file is not currently on disk. Re-sync the repository from Overview to restore full file contents.`}
+                </p>
+                {id && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => navigate(getRepositoryRoute(id))}
+                  >
+                    Go to Overview to Re-sync
+                  </Button>
+                )}
+              </div>
             ) : (
-              <Editor
-                height="100%"
-                language={fileQuery.data?.language ?? 'typescript'}
-                value={fileQuery.data?.content ?? ''}
-                theme={theme === 'dark' ? 'vs-dark' : 'vs'}
-                onMount={(editor) => {
-                  editorRef.current = editor;
-                }}
-                options={{
-                  readOnly: true,
-                  minimap: { enabled: false },
-                  fontSize: 13,
-                  fontFamily: 'JetBrains Mono, monospace',
-                  lineNumbers: 'on',
-                  scrollBeyondLastLine: false,
-                  padding: { top: 12, bottom: 12 },
-                  automaticLayout: true,
-                }}
-              />
+              <>
+                {fileQuery.data?.isTruncated && (
+                  <div className="flex items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                    <AlertTriangle className="size-3.5 shrink-0" />
+                    <span>
+                      Large file truncated to 512 KB / 5,000 lines for smooth browser performance.
+                    </span>
+                  </div>
+                )}
+                <div className="flex-1 min-h-[360px] h-full">
+                  <Editor
+                    height="100%"
+                    language={fileQuery.data?.language ?? 'plaintext'}
+                    value={fileQuery.data?.content ?? ''}
+                    theme={theme === 'dark' ? 'vs-dark' : 'vs'}
+                    onMount={(editor) => {
+                      editorRef.current = editor;
+                    }}
+                    options={{
+                      readOnly: true,
+                      minimap: { enabled: false },
+                      fontSize: 13,
+                      fontFamily: 'JetBrains Mono, monospace',
+                      lineNumbers: 'on',
+                      scrollBeyondLastLine: false,
+                      padding: { top: 12, bottom: 12 },
+                      automaticLayout: true,
+                    }}
+                  />
+                </div>
+              </>
             )}
           </div>
         </section>
@@ -433,7 +559,7 @@ export function ExplorerPage() {
             <div className="flex items-center gap-1.5">
               <Sparkles className="size-3.5 text-primary" />
               <h2 className="text-xs font-semibold text-foreground">
-                Code Intelligence (Sample)
+                Code Intelligence
               </h2>
             </div>
             {fileQuery.data && (
@@ -507,31 +633,43 @@ export function ExplorerPage() {
 
                 <div className="space-y-2">
                   <h3 className="font-semibold text-foreground">Related Files</h3>
-                  <div className="space-y-1">
-                    {fileQuery.data.relatedFiles.map((relPath) => (
-                      <button
-                        key={relPath}
-                        type="button"
-                        onClick={() => openFile(relPath)}
-                        className="block w-full truncate rounded-md border border-border px-2.5 py-1.5 text-left font-mono text-[11px] text-primary hover:bg-muted transition-colors"
-                      >
-                        {relPath}
-                      </button>
-                    ))}
-                  </div>
+                  {fileQuery.data.relatedFiles.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      No internal module connections detected for this file.
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {fileQuery.data.relatedFiles.map((relPath) => (
+                        <button
+                          key={relPath}
+                          type="button"
+                          onClick={() => openFile(relPath)}
+                          className="block w-full truncate rounded-md border border-border px-2.5 py-1.5 text-left font-mono text-[11px] text-primary hover:bg-muted transition-colors"
+                        >
+                          {relPath}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-2">
                   <h3 className="font-semibold text-foreground">
                     Detected Imports
                   </h3>
-                  <ul className="space-y-1 font-mono text-[11px] text-muted-foreground">
-                    {fileQuery.data.dependencies.map((dep) => (
-                      <li key={dep} className="truncate">
-                        · {dep}
-                      </li>
-                    ))}
-                  </ul>
+                  {fileQuery.data.dependencies.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      No imports detected in this file.
+                    </p>
+                  ) : (
+                    <ul className="space-y-1 font-mono text-[11px] text-muted-foreground">
+                      {fileQuery.data.dependencies.map((dep) => (
+                        <li key={dep} className="truncate">
+                          · {dep}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               </div>
             )}

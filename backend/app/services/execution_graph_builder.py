@@ -85,7 +85,7 @@ class ExecutionFlowGraphBuilder:
                 continue
 
             f = self.file_map.get(s.file_id)
-            fp = f.path.replace("\\", "/") if f else "unknown"
+            fp = f.path.replace("\\", "/").lstrip("/") if f else "unknown"
 
             # Parse parameters
             params_str = "()"
@@ -109,7 +109,7 @@ class ExecutionFlowGraphBuilder:
             outgoing = self.outgoing_calls_by_symbol.get(s.id, [])
 
             caller_ids = list({c.caller_symbol_id for c in incoming if c.caller_symbol_id})
-            callee_ids = list({c.callee_symbol_id for c in outgoing if c.callee_symbol_id})
+            callee_ids = list({c.callee_symbol_id or f"call-node:{c.id}" for c in outgoing})
 
             # Related function names
             related: Set[str] = set()
@@ -153,9 +153,18 @@ class ExecutionFlowGraphBuilder:
         func_map = {f["id"]: f for f in functions}
         traces: List[Dict[str, Any]] = []
 
-        # If no explicit entry points exist, treat first 5 functions as heuristic entry points
+        # If no explicit entry points exist, prioritize root functions (no callers, has outgoing calls)
         target_entry_points = self.entry_points
         if not target_entry_points and functions:
+            prioritized = sorted(
+                functions,
+                key=lambda fn: (
+                    0
+                    if (not fn.get("callers") and self.outgoing_calls_by_symbol.get(fn["id"]))
+                    else (1 if self.outgoing_calls_by_symbol.get(fn["id"]) else 2),
+                    -len(self.outgoing_calls_by_symbol.get(fn["id"], [])),
+                ),
+            )
             target_entry_points = [
                 ExecutionEntryPoint(
                     id=f"ep-heur-{idx}",
@@ -167,9 +176,9 @@ class ExecutionFlowGraphBuilder:
                     symbol_name=fn["name"],
                     line_number=fn["lineNumber"],
                     confidence="heuristic",
-                    description=f"Entry function `{fn['name']}`",
+                    description=f"Inferred entry function `{fn['name']}` ({len(self.outgoing_calls_by_symbol.get(fn['id'], []))} outgoing calls)",
                 )
-                for idx, fn in enumerate(functions[:5])
+                for idx, fn in enumerate(prioritized[:8])
             ]
 
         for ep in target_entry_points:
@@ -251,6 +260,12 @@ class ExecutionFlowGraphBuilder:
                             })
                             steps_list.append({
                                 "stepOrder": step_counter,
+                                "nodeId": target_id,
+                                "functionName": fn["name"],
+                                "moduleName": fn["filePath"],
+                                "nodeType": fn.get("nodeType", "function"),
+                                "filePath": fn["filePath"],
+                                "lineNumber": fn["lineNumber"],
                                 "caller": ep.display_name,
                                 "callee": fn["name"],
                                 "dataPassed": "Request Context",
@@ -286,30 +301,58 @@ class ExecutionFlowGraphBuilder:
                                 "source": curr_id,
                                 "target": t_id,
                                 "label": "calls",
-                                "status": c.resolution_status if c.resolution_status in ("verified", "inferred") else "verified",
+                                "status": "inferred" if c.resolution_status == "heuristic" else "verified",
                                 "dataPassed": ", ".join(json.loads(c.arguments_json)) if c.arguments_json != "[]" else "",
                             })
 
                         caller_label = nodes_dict[curr_id].get("name", nodes_dict[curr_id].get("label", "caller"))
+                        step_status = "inferred" if c.resolution_status == "heuristic" else "verified"
                         steps_list.append({
                             "stepOrder": step_counter,
+                            "nodeId": t_id,
+                            "functionName": target_fn["name"],
+                            "moduleName": target_fn["filePath"],
+                            "nodeType": target_fn.get("nodeType", "function"),
+                            "filePath": target_fn["filePath"],
+                            "lineNumber": c.line_number or target_fn["lineNumber"],
                             "caller": caller_label,
                             "callee": target_fn["name"],
                             "dataPassed": ", ".join(json.loads(c.arguments_json)) if c.arguments_json != "[]" else "",
                             "description": c.evidence or f"`{caller_label}` invokes `{target_fn['name']}` at line {c.line_number}.",
-                            "status": "verified",
+                            "status": step_status,
                         })
                         step_counter += 1
 
-                    elif c.resolution_status == "external" or c.resolution_status == "unresolved":
-                        # External library or unresolved dynamic call
+                    elif c.resolution_status in ("external", "unresolved", "resolved_internal", "heuristic"):
+                        # External library, unresolved dynamic call, or cross-file call without indexed target symbol
                         ext_node_id = f"call-node:{c.id}"
                         if ext_node_id not in nodes_dict and len(nodes_dict) < self.MAX_NODES_PER_TRACE:
                             next_depth = curr_depth + 1
                             y_pos = 60.0 + (depth_counts[next_depth] * 140.0)
                             depth_counts[next_depth] += 1
 
-                            node_type = "external" if c.resolution_status == "external" else "function"
+                            is_external = c.resolution_status == "external"
+                            is_unresolved = c.resolution_status == "unresolved"
+                            node_type = "external" if is_external else "function"
+                            node_status = (
+                                "verified"
+                                if is_external
+                                else ("unresolved" if is_unresolved else "inferred")
+                            )
+                            if is_unresolved:
+                                desc = (
+                                    f"Unresolved call to `{c.callee_name}` at `{c.caller_file_path}:{c.line_number}`. "
+                                    "Static analysis cannot determine the target without runtime type or dynamic dispatch information."
+                                )
+                            elif is_external:
+                                target_pkg = c.callee_file_path or "external package"
+                                desc = f"External library call `{c.callee_name}` ({target_pkg})."
+                            else:
+                                desc = (
+                                    f"Cross-file call to `{c.callee_name}` in `{c.callee_file_path or 'unknown'}` "
+                                    "(target symbol definition not directly indexed)."
+                                )
+
                             nodes_dict[ext_node_id] = {
                                 "id": ext_node_id,
                                 "label": c.callee_name,
@@ -317,9 +360,9 @@ class ExecutionFlowGraphBuilder:
                                 "filePath": c.callee_file_path or c.caller_file_path,
                                 "lineNumber": c.line_number,
                                 "parameters": "()",
-                                "returnType": "unknown",
-                                "description": f"{c.resolution_status.capitalize()} call `{c.callee_name}`",
-                                "status": "verified" if c.resolution_status == "external" else "unresolved",
+                                "returnType": "unknown" if is_unresolved else "external",
+                                "description": desc,
+                                "status": node_status,
                                 "callers": [curr_id],
                                 "callees": [],
                                 "relatedFunctions": [],
@@ -328,24 +371,39 @@ class ExecutionFlowGraphBuilder:
                                 "position": {"x": 50.0 + (next_depth * 300.0), "y": y_pos},
                             }
 
+                            if ext_node_id not in nodes_dict[curr_id].get("callees", []):
+                                nodes_dict[curr_id].setdefault("callees", []).append(ext_node_id)
+
                             edge_id = f"e:{curr_id}->{ext_node_id}"
+                            edge_label = (
+                                "invokes"
+                                if is_external
+                                else ("unresolved" if is_unresolved else "calls (inferred)")
+                            )
                             edges_list.append({
                                 "id": edge_id,
                                 "source": curr_id,
                                 "target": ext_node_id,
-                                "label": "invokes" if c.resolution_status == "external" else "unresolved",
-                                "status": "verified" if c.resolution_status == "external" else "unresolved",
+                                "label": edge_label,
+                                "status": node_status,
                                 "dataPassed": ", ".join(json.loads(c.arguments_json)) if c.arguments_json != "[]" else "",
                             })
 
                             caller_label = nodes_dict[curr_id].get("name", nodes_dict[curr_id].get("label", "caller"))
+                            ext_file_path = c.callee_file_path or c.caller_file_path or ""
                             steps_list.append({
                                 "stepOrder": step_counter,
+                                "nodeId": ext_node_id,
+                                "functionName": c.callee_name,
+                                "moduleName": ext_file_path,
+                                "nodeType": node_type,
+                                "filePath": ext_file_path,
+                                "lineNumber": c.line_number,
                                 "caller": caller_label,
                                 "callee": c.callee_name,
                                 "dataPassed": ", ".join(json.loads(c.arguments_json)) if c.arguments_json != "[]" else "",
-                                "description": c.evidence or f"`{caller_label}` calls `{c.callee_name}`.",
-                                "status": "verified" if c.resolution_status == "external" else "unresolved",
+                                "description": desc,
+                                "status": node_status,
                             })
                             step_counter += 1
 

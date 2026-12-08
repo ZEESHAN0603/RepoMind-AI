@@ -53,11 +53,6 @@ const DocumentationPage = lazy(() =>
     default: m.DocumentationPage,
   }))
 );
-const AssistantPage = lazy(() =>
-  import('@/features/assistant/AssistantPage').then((m) => ({
-    default: m.AssistantPage,
-  }))
-);
 
 function RouteLoadingFallback() {
   return (
@@ -160,10 +155,6 @@ const router = createBrowserRouter([
           {
             path: APP_ROUTES.REPOSITORY_DOCS,
             element: withSuspense(<DocumentationPage />),
-          },
-          {
-            path: APP_ROUTES.REPOSITORY_ASSISTANT,
-            element: withSuspense(<AssistantPage />),
           },
           {
             path: APP_ROUTES.SETTINGS,

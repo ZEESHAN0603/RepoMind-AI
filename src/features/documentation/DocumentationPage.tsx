@@ -1,10 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   Archive,
   BookOpen,
+  Check,
   CheckCircle2,
   ChevronDown,
   Clock,
+  Copy,
   Download,
   Edit3,
   Eye,
@@ -27,6 +30,8 @@ import { useParams } from 'react-router-dom';
 import remarkGfm from 'remark-gfm';
 import { toast } from 'sonner';
 import { ConfidenceBadge } from '@/components/common/ConfidenceBadge';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
+import { EmptyState } from '@/components/common/EmptyState';
 import { ErrorState } from '@/components/common/ErrorState';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -110,6 +115,25 @@ export function DocumentationPage() {
   const [draftContent, setDraftContent] = useState('');
   const [isDirty, setIsDirty] = useState(false);
   const [showEvidence, setShowEvidence] = useState(false);
+  const [copiedDoc, setCopiedDoc] = useState(false);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<
+    | { type: 'switch'; targetType: string }
+    | { type: 'regenerate' }
+    | { type: 'generateAll' }
+    | null
+  >(null);
+
+  // Warn before browser unload if unsaved edits exist
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
 
   // Load all repository documents
   const docsQuery = useQuery({
@@ -118,9 +142,7 @@ export function DocumentationPage() {
   });
 
   const activeDoc =
-    docsQuery.data?.find((doc) => doc.type === selectedType) ??
-    docsQuery.data?.[0] ??
-    null;
+    docsQuery.data?.find((doc) => doc.type === selectedType) ?? null;
 
   useEffect(() => {
     if (activeDoc) {
@@ -139,6 +161,7 @@ export function DocumentationPage() {
         'Manual user edit in Documentation Workspace'
       ),
     onSuccess: (updated) => {
+      setMutationError(null);
       queryClient.setQueryData(
         ['repository-docs', id],
         (old: DocumentationDocument[] | undefined) =>
@@ -147,13 +170,18 @@ export function DocumentationPage() {
       setIsDirty(false);
       toast.success(`Saved "${updated.title}" as v${updated.versionNumber}.`);
     },
-    onError: () => toast.error('Failed to save document modifications.'),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : 'Failed to save document modifications.';
+      setMutationError(msg);
+      toast.error(msg);
+    },
   });
 
   // Regenerate single section mutation
   const regenerateMutation = useMutation({
     mutationFn: () => apiDocumentationService.regenerateDocument(id, selectedType),
     onSuccess: (fresh) => {
+      setMutationError(null);
       queryClient.setQueryData(
         ['repository-docs', id],
         (old: DocumentationDocument[] | undefined) =>
@@ -163,13 +191,18 @@ export function DocumentationPage() {
       setIsDirty(false);
       toast.success(`Regenerated "${fresh.title}" from latest repository analysis.`);
     },
-    onError: () => toast.error('Failed to regenerate section.'),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : 'Failed to regenerate section.';
+      setMutationError(msg);
+      toast.error(msg);
+    },
   });
 
   // Generate complete suite mutation
   const generateAllMutation = useMutation({
     mutationFn: () => apiDocumentationService.generateAllDocuments(id),
     onSuccess: (allDocs) => {
+      setMutationError(null);
       queryClient.setQueryData(['repository-docs', id], allDocs);
       const current = allDocs.find((d) => d.type === selectedType) || allDocs[0];
       if (current) {
@@ -178,13 +211,18 @@ export function DocumentationPage() {
       }
       toast.success(`Generated ${allDocs.length} technical documentation sections.`);
     },
-    onError: () => toast.error('Full documentation generation failed.'),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : 'Full documentation generation failed.';
+      setMutationError(msg);
+      toast.error(msg);
+    },
   });
 
   // Approve document mutation
   const approveMutation = useMutation({
     mutationFn: () => apiDocumentationService.approveDocument(id, selectedType),
     onSuccess: (result) => {
+      setMutationError(null);
       queryClient.setQueryData(
         ['repository-docs', id],
         (old: DocumentationDocument[] | undefined) =>
@@ -196,10 +234,71 @@ export function DocumentationPage() {
       );
       toast.success(`Document marked as approved.`);
     },
-    onError: () => toast.error('Approval failed.'),
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : 'Approval failed.';
+      setMutationError(msg);
+      toast.error(msg);
+    },
   });
 
+  const isMutating =
+    saveMutation.isPending ||
+    regenerateMutation.isPending ||
+    generateAllMutation.isPending ||
+    approveMutation.isPending;
+
   // Export handlers
+  const handleCopyMarkdown = async () => {
+    if (!draftContent) return;
+    try {
+      await navigator.clipboard.writeText(draftContent);
+      setCopiedDoc(true);
+      toast.success('Markdown copied to clipboard.');
+      setTimeout(() => setCopiedDoc(false), 1800);
+    } catch {
+      toast.error('Clipboard access is unavailable in this browser context.');
+    }
+  };
+
+  const handleSelectSection = (targetType: string) => {
+    if (targetType === selectedType) return;
+    if (isDirty) {
+      setPendingAction({ type: 'switch', targetType });
+      return;
+    }
+    setSelectedType(targetType);
+  };
+
+  const handleRegenerateClick = () => {
+    if (isDirty) {
+      setPendingAction({ type: 'regenerate' });
+      return;
+    }
+    regenerateMutation.mutate();
+  };
+
+  const handleGenerateAllClick = () => {
+    if (isDirty) {
+      setPendingAction({ type: 'generateAll' });
+      return;
+    }
+    generateAllMutation.mutate();
+  };
+
+  const handleConfirmPendingAction = () => {
+    if (!pendingAction) return;
+    const action = pendingAction;
+    setPendingAction(null);
+    setIsDirty(false);
+    if (action.type === 'switch') {
+      setSelectedType(action.targetType);
+    } else if (action.type === 'regenerate') {
+      regenerateMutation.mutate();
+    } else if (action.type === 'generateAll') {
+      generateAllMutation.mutate();
+    }
+  };
+
   const handleExportMarkdown = async () => {
     if (!activeDoc) return;
     try {
@@ -251,16 +350,11 @@ export function DocumentationPage() {
       {/* Top Header Bar */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <div className="flex items-center gap-2">
-            <h1 className="font-heading text-2xl font-bold tracking-tight">
-              Documentation Workspace
-            </h1>
-            <Badge variant="outline" className="text-xs font-semibold">
-              Phase 10
-            </Badge>
-          </div>
+          <h1 className="font-heading text-2xl font-bold tracking-tight">
+            Documentation Workspace
+          </h1>
           <p className="text-sm text-muted-foreground">
-            Automatic, evidence-grounded technical documentation generated across Phases 3–9.
+            Evidence-grounded technical documentation generated from repository analysis.
           </p>
         </div>
 
@@ -270,9 +364,9 @@ export function DocumentationPage() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => generateAllMutation.mutate()}
-            disabled={generateAllMutation.isPending || docsQuery.isLoading}
-            title="Re-run static intelligence across all 7 documentation sections"
+            onClick={handleGenerateAllClick}
+            disabled={isMutating || docsQuery.isLoading}
+            title="Generate or refresh all 7 documentation sections"
           >
             {generateAllMutation.isPending ? (
               <Loader2 className="mr-1.5 size-3.5 animate-spin" />
@@ -287,8 +381,8 @@ export function DocumentationPage() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => regenerateMutation.mutate()}
-            disabled={regenerateMutation.isPending || docsQuery.isLoading}
+            onClick={handleRegenerateClick}
+            disabled={isMutating || docsQuery.isLoading}
           >
             {regenerateMutation.isPending ? (
               <Loader2 className="mr-1.5 size-3.5 animate-spin" />
@@ -305,11 +399,34 @@ export function DocumentationPage() {
               variant="outline"
               size="sm"
               onClick={() => approveMutation.mutate()}
-              disabled={approveMutation.isPending}
+              disabled={approveMutation.isPending || isMutating}
               className="border-emerald-600/40 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
             >
-              <CheckCircle2 className="mr-1.5 size-3.5 text-emerald-500" />
+              {approveMutation.isPending ? (
+                <Loader2 className="mr-1.5 size-3.5 animate-spin text-emerald-500" />
+              ) : (
+                <CheckCircle2 className="mr-1.5 size-3.5 text-emerald-500" />
+              )}
               Approve
+            </Button>
+          )}
+
+          {/* Copy Markdown */}
+          {activeDoc && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleCopyMarkdown}
+              disabled={!draftContent}
+              title="Copy current Markdown to clipboard"
+            >
+              {copiedDoc ? (
+                <Check className="mr-1.5 size-3.5 text-emerald-500" />
+              ) : (
+                <Copy className="mr-1.5 size-3.5" />
+              )}
+              {copiedDoc ? 'Copied' : 'Copy'}
             </Button>
           )}
 
@@ -343,7 +460,7 @@ export function DocumentationPage() {
             type="button"
             size="sm"
             onClick={() => saveMutation.mutate()}
-            disabled={!isDirty || saveMutation.isPending}
+            disabled={!activeDoc || !isDirty || isMutating}
           >
             {saveMutation.isPending ? (
               <Loader2 className="mr-1.5 size-3.5 animate-spin" />
@@ -355,65 +472,118 @@ export function DocumentationPage() {
         </div>
       </div>
 
+      {/* Mutation Error Banner */}
+      {mutationError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs text-destructive"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="size-4 shrink-0" />
+            <span className="break-words">{mutationError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setMutationError(null)}
+            className="text-[11px] font-medium underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Main Workspace Layout */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Document Categories Sidebar */}
-        <aside className="space-y-1.5 lg:col-span-3">
+        <aside className="lg:col-span-3">
           <div className="mb-2 px-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Documentation Sections
           </div>
           {docsQuery.isLoading ? (
             <Skeleton className="h-80 w-full" />
           ) : (
-            DOC_METAS.map((meta) => {
-              const doc = docsQuery.data?.find((d) => d.type === meta.type);
-              const active = (doc?.type || meta.type) === selectedType;
-              const IconComponent = meta.icon;
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5">
+              {DOC_METAS.map((meta) => {
+                const doc = docsQuery.data?.find((d) => d.type === meta.type);
+                const active = (doc?.type || meta.type) === selectedType;
+                const IconComponent = meta.icon;
 
-              return (
-                <button
-                  key={meta.type}
-                  type="button"
-                  onClick={() => setSelectedType(meta.type)}
-                  className={cn(
-                    'w-full rounded-lg border px-3.5 py-2.5 text-left transition-colors',
-                    active
-                      ? 'border-primary bg-accent/40 shadow-xs'
-                      : 'border-border bg-card hover:bg-muted/40'
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                      <IconComponent className="size-3.5 text-primary shrink-0" />
-                      {doc?.title || meta.label}
-                    </span>
-                    {doc && (
-                      <span
-                        className={cn(
-                          'rounded-full px-1.5 py-0.5 text-[10px] font-medium uppercase',
-                          doc.status === 'approved'
-                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                            : 'bg-muted text-muted-foreground'
-                        )}
-                      >
-                        {doc.status}
-                      </span>
+                return (
+                  <button
+                    key={meta.type}
+                    type="button"
+                    onClick={() => handleSelectSection(meta.type)}
+                    className={cn(
+                      'w-full rounded-lg border px-3.5 py-2.5 text-left transition-colors',
+                      active
+                        ? 'border-primary bg-accent/40 shadow-xs'
+                        : 'border-border bg-card hover:bg-muted/40'
                     )}
-                  </div>
-                  <p className="mt-1 text-[11px] text-muted-foreground line-clamp-2">
-                    {doc?.description || meta.description}
-                  </p>
-                </button>
-              );
-            })
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 text-xs font-semibold text-foreground min-w-0">
+                        <IconComponent className="size-3.5 text-primary shrink-0" />
+                        <span className="truncate">{doc?.title || meta.label}</span>
+                      </span>
+                      {doc && (
+                        <span
+                          className={cn(
+                            'rounded-full px-1.5 py-0.5 text-[10px] font-medium uppercase shrink-0',
+                            doc.status === 'approved'
+                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                              : 'bg-muted text-muted-foreground'
+                          )}
+                        >
+                          {doc.status}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[11px] text-muted-foreground line-clamp-2">
+                      {doc?.description || meta.description}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
           )}
         </aside>
 
         {/* Editor & Preview Workspace */}
-        <Card className="flex min-h-[620px] flex-col overflow-hidden lg:col-span-9">
-          {docsQuery.isLoading || !activeDoc ? (
+        <Card className="flex min-h-[460px] lg:min-h-[620px] flex-col overflow-hidden min-w-0 lg:col-span-9">
+          {docsQuery.isLoading ? (
             <div className="p-6">
               <Skeleton className="h-[550px] w-full" />
+            </div>
+          ) : !activeDoc ? (
+            <div className="flex flex-1 items-center justify-center p-8">
+              <EmptyState
+                icon={<BookOpen className="size-6" />}
+                title={
+                  (docsQuery.data?.length ?? 0) === 0
+                    ? 'No documentation generated yet'
+                    : `Section "${DOC_METAS.find((m) => m.type === selectedType)?.label ?? selectedType}" not generated yet`
+                }
+                description={
+                  (docsQuery.data?.length ?? 0) === 0
+                    ? 'Generate evidence-grounded technical documentation from your indexed codebase.'
+                    : 'Generate this documentation section from the repository analysis.'
+                }
+                actionLabel={
+                  generateAllMutation.isPending || regenerateMutation.isPending
+                    ? 'Generating...'
+                    : (docsQuery.data?.length ?? 0) === 0
+                      ? 'Generate All Documentation'
+                      : 'Generate Section'
+                }
+                onAction={() => {
+                  if (isMutating) return;
+                  if ((docsQuery.data?.length ?? 0) === 0) {
+                    generateAllMutation.mutate();
+                  } else {
+                    regenerateMutation.mutate();
+                  }
+                }}
+              />
             </div>
           ) : (
             <>
@@ -431,6 +601,11 @@ export function DocumentationPage() {
                     <Badge variant="secondary" className="gap-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px]">
                       <ShieldCheck className="size-3" />
                       Approved
+                    </Badge>
+                  )}
+                  {isDirty && (
+                    <Badge variant="secondary" className="bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px]">
+                      Unsaved edits
                     </Badge>
                   )}
                   <span className="hidden sm:inline text-xs text-muted-foreground">
@@ -530,7 +705,7 @@ export function DocumentationPage() {
                 {(viewMode === 'edit' || viewMode === 'split') && (
                   <div
                     className={cn(
-                      'flex flex-col p-4',
+                      'flex flex-col p-4 min-w-0',
                       viewMode === 'split' && 'border-b md:border-b-0 md:border-r border-border'
                     )}
                   >
@@ -541,7 +716,7 @@ export function DocumentationPage() {
                         setIsDirty(true);
                       }}
                       aria-label="Markdown documentation editor"
-                      className="min-h-[520px] flex-1 resize-none font-mono text-xs leading-relaxed"
+                      className="min-h-[380px] sm:min-h-[480px] lg:min-h-[540px] flex-1 resize-none font-mono text-xs leading-relaxed"
                       placeholder="Write or edit documentation Markdown here..."
                     />
                   </div>
@@ -549,8 +724,8 @@ export function DocumentationPage() {
 
                 {/* Preview View */}
                 {(viewMode === 'preview' || viewMode === 'split') && (
-                  <ScrollArea className="h-[580px] p-6">
-                    <article className="space-y-4 text-sm leading-relaxed text-foreground [&_h1]:font-heading [&_h1]:text-2xl [&_h1]:font-bold [&_h1]:tracking-tight [&_h2]:font-heading [&_h2]:text-lg [&_h2]:font-semibold [&_h2]:pt-3 [&_h3]:text-base [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border [&_pre]:bg-muted/50 [&_pre]:p-3.5 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_blockquote]:rounded-md [&_blockquote]:border [&_blockquote]:border-border [&_blockquote]:bg-muted/40 [&_blockquote]:px-4 [&_blockquote]:py-2.5 [&_blockquote]:text-xs [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-border [&_th]:bg-muted/40 [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:text-xs [&_td]:border [&_td]:border-border [&_td]:px-3 [&_td]:py-2 [&_td]:text-xs">
+                  <ScrollArea className="h-[460px] sm:h-[540px] lg:h-[600px] min-w-0 p-4 sm:p-6">
+                    <article className="min-w-0 max-w-full space-y-4 text-sm leading-relaxed text-foreground [&_h1]:font-heading [&_h1]:text-2xl [&_h1]:font-bold [&_h1]:tracking-tight [&_h2]:font-heading [&_h2]:text-lg [&_h2]:font-semibold [&_h2]:pt-3 [&_h3]:text-base [&_h3]:font-semibold [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_code]:rounded [&_code]:bg-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border [&_pre]:bg-muted/50 [&_pre]:p-3.5 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_blockquote]:rounded-md [&_blockquote]:border [&_blockquote]:border-border [&_blockquote]:bg-muted/40 [&_blockquote]:px-4 [&_blockquote]:py-2.5 [&_blockquote]:text-xs [&_table]:block [&_table]:overflow-x-auto [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-border [&_th]:bg-muted/40 [&_th]:px-3 [&_th]:py-2 [&_th]:text-left [&_th]:text-xs [&_td]:border [&_td]:border-border [&_td]:px-3 [&_td]:py-2 [&_td]:text-xs">
                       <Markdown
                         remarkPlugins={[remarkGfm]}
                         components={{
@@ -579,7 +754,7 @@ export function DocumentationPage() {
 
                 {/* Version History View */}
                 {viewMode === 'history' && (
-                  <ScrollArea className="h-[580px] p-6">
+                  <ScrollArea className="h-[460px] sm:h-[540px] lg:h-[600px] min-w-0 p-4 sm:p-6">
                     <div className="space-y-4">
                       <h2 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
                         Document Revision Snapshots
@@ -632,6 +807,19 @@ export function DocumentationPage() {
           )}
         </Card>
       </div>
+
+      <ConfirmDialog
+        open={pendingAction !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingAction(null);
+        }}
+        title="Discard unsaved documentation edits?"
+        description="You have unsaved changes in the current section. Continuing will discard those edits."
+        confirmLabel="Discard Edits"
+        cancelLabel="Keep Editing"
+        destructive
+        onConfirm={handleConfirmPendingAction}
+      />
     </div>
   );
 }

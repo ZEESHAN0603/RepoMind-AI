@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,6 +33,14 @@ class FileRepository:
         )
         result = await self.session.execute(query)
         return list(result.scalars().all())
+
+    async def get_file_by_path(self, repo_id: str, path: str) -> Optional[RepositoryFile]:
+        query = select(RepositoryFile).where(
+            RepositoryFile.repository_id == repo_id,
+            RepositoryFile.path == path,
+        )
+        result = await self.session.execute(query)
+        return result.scalar_one_or_none()
 
     # Branch operations
     async def replace_branches(self, repo_id: str, branches: List[RepositoryBranch]) -> None:

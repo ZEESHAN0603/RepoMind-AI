@@ -70,6 +70,12 @@ export interface FileIntelligence {
   relatedFiles: string[];
   dependencies: string[];
   sourceReferences: { label: string; line: number }[];
+  isBinary?: boolean;
+  isTruncated?: boolean;
+  sourceAvailable?: boolean;
+  sourceUnavailableReason?: string;
+  sizeBytes?: number;
+  lineCount?: number;
 }
 
 export interface DashboardActivity {

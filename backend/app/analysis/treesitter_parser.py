@@ -435,16 +435,52 @@ class TreeSitterCodeParser(BaseCodeParser):
         line_num = node.start_point[0] + 1
         is_rel = module_path.startswith(".")
 
-        # Extract imported symbols if available
-        imports_exports.append(
-            ParsedImportExport(
-                statement_type="import",
-                source_module=module_path,
-                symbol_name=None,
-                is_relative=is_rel,
-                line_number=line_num,
+        # Extract imported symbols (default, named specifiers, namespace) if available
+        extracted: List[tuple[Optional[str], Optional[str], bool]] = []
+        for child in node.children:
+            if child.type == "import_clause":
+                for sub in child.children:
+                    if sub.type == "identifier":
+                        extracted.append((self._node_text(sub, source_bytes), None, True))
+                    elif sub.type == "namespace_import":
+                        alias_node = sub.child_by_field_name("alias") or next(
+                            (c for c in sub.children if c.type == "identifier"), None
+                        )
+                        alias_name = self._node_text(alias_node, source_bytes) if alias_node else None
+                        extracted.append(("*", alias_name, False))
+                    elif sub.type == "named_imports":
+                        for spec in sub.children:
+                            if spec.type == "import_specifier":
+                                name_node = spec.child_by_field_name("name")
+                                alias_node = spec.child_by_field_name("alias")
+                                sym_name = self._node_text(name_node, source_bytes) if name_node else None
+                                alias_name = self._node_text(alias_node, source_bytes) if alias_node else None
+                                if sym_name:
+                                    extracted.append((sym_name, alias_name, False))
+
+        if extracted:
+            for sym_name, alias_name, is_def in extracted:
+                imports_exports.append(
+                    ParsedImportExport(
+                        statement_type="import",
+                        source_module=module_path,
+                        symbol_name=sym_name,
+                        alias=alias_name,
+                        is_relative=is_rel,
+                        is_default=is_def,
+                        line_number=line_num,
+                    )
+                )
+        else:
+            imports_exports.append(
+                ParsedImportExport(
+                    statement_type="import",
+                    source_module=module_path,
+                    symbol_name=None,
+                    is_relative=is_rel,
+                    line_number=line_num,
+                )
             )
-        )
 
     def _handle_export(
         self,

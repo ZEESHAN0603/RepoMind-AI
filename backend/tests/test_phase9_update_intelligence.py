@@ -132,3 +132,180 @@ class TestAIChangeSummaryService:
             assert "**Files Changed:** 1" in res["ai_summary_markdown"]
             assert "commit:123 → commit:456" in res["ai_summary_markdown"]
             assert res["provider_used"] == "deterministic_fallback"
+
+
+@pytest.mark.asyncio
+async def test_update_service_github_compare_no_unbound_local(db_session):
+    """Regression test: GitHub compare path must not crash with UnboundLocalError on base_file_map."""
+    from app.models.repository import Repository
+    from app.models.user import User
+    from app.services.github_service import GitHubService
+    from app.services.update_service import UpdateService
+
+    user = User(email="upd_gh@repomind.dev", password_hash="pw", full_name="Upd User")
+    db_session.add(user)
+    await db_session.flush()
+
+    repo = Repository(
+        id="repo-upd-gh",
+        owner_id=user.id,
+        name="gh-repo",
+        owner="octocat",
+        repository_url="https://github.com/octocat/gh-repo",
+        source_type="github_public",
+        default_branch="main",
+        current_commit_sha="aaa1111",
+        status="completed",
+    )
+    db_session.add(repo)
+    await db_session.commit()
+
+    svc = UpdateService()
+    with (
+        patch.object(GitHubService, "get_latest_commit_sha", new_callable=AsyncMock, return_value="bbb2222"),
+        patch.object(GitHubService, "get_commit_details", new_callable=AsyncMock, return_value={"message": "feat: update", "author_name": "octocat"}),
+        patch.object(
+            GitHubService,
+            "compare_commits",
+            new_callable=AsyncMock,
+            return_value={
+                "status": "ahead",
+                "ahead_by": 1,
+                "behind_by": 0,
+                "total_commits": 1,
+                "files": [
+                    {
+                        "filename": "app/service.py",
+                        "previous_filename": None,
+                        "status": "modified",
+                        "additions": 3,
+                        "deletions": 1,
+                        "changes": 4,
+                        "patch": "@@ -1 +1 @@\n-old\n+new",
+                    }
+                ],
+            },
+        ),
+    ):
+        run = await svc.run_update_analysis(
+            session=db_session,
+            repository_id="repo-upd-gh",
+            user_id=user.id,
+            include_ai_summary=False,
+        )
+
+    assert run.status == "completed"
+    assert run.base_commit_sha == "aaa1111"
+    assert run.target_commit_sha == "bbb2222"
+    assert run.total_files_changed == 1
+    assert run.total_additions == 3
+    assert run.total_deletions == 1
+
+
+@pytest.mark.asyncio
+async def test_single_commit_analysis_resolves_parent_and_hydrates_symbol_diffs(db_session, tmp_path):
+    """Verifies single-commit analysis resolves parent SHA, passes OAuth token, and computes AST symbol diffs."""
+    from unittest.mock import AsyncMock, patch
+    from app.core.crypto import encrypt_secret
+    from app.models.github_connection import GitHubConnection
+    from app.models.repository import Repository
+    from app.models.user import User
+    from app.services.update_service import UpdateService
+    from app.services.workspace_service import WorkspaceService
+
+    user = User(
+        full_name="A3 Owner",
+        email="a3owner@example.com",
+        password_hash="hashed",
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    db_session.add(
+        GitHubConnection(
+            user_id=user.id,
+            github_user_id="42",
+            github_username="octocat",
+            encrypted_access_token=encrypt_secret("gho_a3_token"),
+        )
+    )
+    repo = Repository(
+        id="repo-a3-gh",
+        owner_id=user.id,
+        name="demo",
+        owner="octocat",
+        repository_url="https://github.com/octocat/demo",
+        source_type="github_url",
+        default_branch="main",
+        current_commit_sha="head999",
+        status="completed",
+    )
+    db_session.add(repo)
+    await db_session.commit()
+
+    svc = UpdateService(workspace_service=WorkspaceService(base_storage_dir=str(tmp_path / "storage")))
+
+    async def fake_raw(owner, repo_name, file_path, ref=None, access_token=None, max_bytes=512 * 1024):
+        assert access_token == "gho_a3_token"
+        if ref == "parent1":
+            return b"def greet():\n    return 'hi'\n"
+        if ref == "child2":
+            return b"def greet(name: str):\n    return f'hi {name}'\n\ndef bye():\n    return 'bye'\n"
+        return None
+
+    with (
+        patch(
+            "app.services.github_service.GitHubService.get_commit_details",
+            new=AsyncMock(
+                return_value={
+                    "sha": "child2",
+                    "short_sha": "child2",
+                    "parents": ["parent1"],
+                    "message": "feat: add bye()",
+                    "author_name": "Octocat",
+                    "author_email": "octocat@example.com",
+                    "files": [],
+                }
+            ),
+        ),
+        patch(
+            "app.services.github_service.GitHubService.compare_commits",
+            new=AsyncMock(
+                return_value={
+                    "status": "ahead",
+                    "ahead_by": 1,
+                    "behind_by": 0,
+                    "total_commits": 1,
+                    "files": [
+                        {
+                            "filename": "app/hello.py",
+                            "previous_filename": None,
+                            "status": "modified",
+                            "additions": 4,
+                            "deletions": 2,
+                            "changes": 6,
+                            "patch": "@@ -1,2 +1,5 @@",
+                        }
+                    ],
+                }
+            ),
+        ) as mock_compare,
+        patch(
+            "app.services.github_service.GitHubService.get_raw_file_content",
+            new=AsyncMock(side_effect=fake_raw),
+        ),
+    ):
+        run = await svc.run_update_analysis(
+            session=db_session,
+            repository_id="repo-a3-gh",
+            user_id=user.id,
+            target_commit_sha="child2",
+            include_ai_summary=False,
+        )
+
+    assert mock_compare.await_args.kwargs["access_token"] == "gho_a3_token"
+    assert run.base_commit_sha == "parent1"
+    assert run.target_commit_sha == "child2"
+    assert run.total_files_changed == 1
+    assert run.total_symbols_changed >= 1
+

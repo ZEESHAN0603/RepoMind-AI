@@ -9,29 +9,37 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Query,
     UploadFile,
     status,
 )
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_current_user
 from app.core.config import settings
+from app.core.crypto import decrypt_secret
 from app.core.exceptions import (
     BadRequestException,
     ConflictException,
     ForbiddenException,
     NotFoundException,
 )
+from app.core.logging import logger
 from app.db.session import get_db
 from app.models.repository import Repository
 from app.models.user import User
+from app.repositories.code_intelligence_repository import CodeIntelligenceRepository
 from app.repositories.file_repository import FileRepository
+from app.repositories.github_connection_repository import GitHubConnectionRepository
 from app.repositories.ingestion_job_repository import IngestionJobRepository
 from app.repositories.repository_repository import RepositoryRepository
 from app.schemas.repository import (
+    FileContentSymbolItem,
     IngestionJobResponse,
     RepositoryBranchResponse,
     RepositoryCreate,
+    RepositoryFileContentResponse,
     RepositoryFileNode,
     RepositoryLanguageResponse,
     RepositoryManifestResponse,
@@ -41,6 +49,7 @@ from app.schemas.repository import (
 )
 from app.schemas.token import MessageResponse
 from app.services.discovery_service import DiscoveryService
+from app.services.github_app_service import GitHubAppService
 from app.services.github_service import GitHubService
 from app.services.ingestion_service import IngestionService
 from app.services.workspace_service import WorkspaceService
@@ -402,6 +411,7 @@ async def list_repository_branches(
 )
 async def get_repository_file_tree(
     repository_id: str,
+    max_depth: Optional[int] = Query(None, ge=1, le=20, description="Optional maximum folder depth to return"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> List[RepositoryFileNode]:
@@ -414,8 +424,247 @@ async def get_repository_file_tree(
 
     file_repo = FileRepository(db)
     files = await file_repo.list_files_by_repo(repository_id)
+    if max_depth is not None:
+        files = [f for f in files if len(f.path.split("/")) <= max_depth]
     tree = DiscoveryService.build_tree_from_files(files)
     return tree
+
+
+@router.get(
+    "/{repository_id}/files/content",
+    response_model=RepositoryFileContentResponse,
+    summary="Get repository file content",
+    description="Validates repository ownership and file path, then returns source code (bounded for safe rendering) along with extracted symbols and imports.",
+)
+async def get_repository_file_content(
+    repository_id: str,
+    path: str = Query(..., min_length=1, max_length=1000, description="Relative file path within the repository"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> RepositoryFileContentResponse:
+    repo_repository = RepositoryRepository(db)
+    repo = await repo_repository.get_by_id(repository_id)
+    if not repo:
+        raise NotFoundException("Repository not found")
+    if repo.owner_id != current_user.id:
+        raise ForbiddenException("You do not have access to this repository")
+
+    # Normalize and validate relative path against traversal
+    normalized_path = path.replace("\\", "/").strip().lstrip("/")
+    if not normalized_path or normalized_path.startswith("/") or ".." in Path(normalized_path).parts:
+        raise BadRequestException("Invalid file path")
+
+    file_repo = FileRepository(db)
+    file_record = await file_repo.get_file_by_path(repository_id, normalized_path)
+    if not file_record:
+        raise NotFoundException(f"File '{normalized_path}' not found in repository")
+    if file_record.file_type != "file":
+        raise BadRequestException(f"Path '{normalized_path}' is a folder, not a file")
+
+    ci_repo = CodeIntelligenceRepository(db)
+    symbols = await ci_repo.list_symbols_by_file(file_record.id)
+
+    from app.models.code_import_export import CodeImportExport
+    from app.models.code_dependency import CodeDependency
+    imp_res = await db.execute(
+        select(CodeImportExport.source_module)
+        .where(
+            CodeImportExport.file_id == file_record.id,
+            CodeImportExport.statement_type == "import",
+        )
+        .distinct()
+    )
+    imports = [row[0] for row in imp_res.all() if row[0]]
+
+    dep_res = await db.execute(
+        select(CodeDependency.source_path, CodeDependency.target_path)
+        .where(
+            CodeDependency.repository_id == repository_id,
+            CodeDependency.dependency_type == "internal",
+            (
+                (CodeDependency.source_file_id == file_record.id)
+                | (CodeDependency.target_file_id == file_record.id)
+            ),
+        )
+        .limit(40)
+    )
+    related_set: list[str] = []
+    seen_related = {normalized_path}
+    for src_p, tgt_p in dep_res.all():
+        for candidate in (tgt_p, src_p):
+            if candidate and candidate not in seen_related:
+                seen_related.add(candidate)
+                related_set.append(candidate)
+                if len(related_set) >= 15:
+                    break
+        if len(related_set) >= 15:
+            break
+
+    symbol_items = [FileContentSymbolItem.model_validate(s) for s in symbols]
+
+    if file_record.is_binary:
+        return RepositoryFileContentResponse(
+            id=file_record.id,
+            repository_id=repository_id,
+            path=file_record.path,
+            name=file_record.name,
+            language=file_record.language,
+            size_bytes=file_record.size_bytes,
+            is_binary=True,
+            is_truncated=False,
+            source_available=False,
+            source_unavailable_reason="Binary file preview is disabled.",
+            line_count=0,
+            content="",
+            symbols=symbol_items,
+            imports=imports,
+            related_files=related_set,
+        )
+
+    max_preview_bytes = 512 * 1024  # 512 KB cap for safe browser rendering
+    max_preview_lines = 5000
+    content = ""
+    is_truncated = False
+    is_binary = False
+    source_available = False
+    source_unavailable_reason: Optional[str] = None
+
+    ws_path = workspace_service.get_repository_workspace_path(current_user.id, repository_id)
+    target_path = (ws_path / normalized_path).resolve()
+    try:
+        target_path.relative_to(ws_path)
+    except ValueError:
+        raise BadRequestException("Invalid file path")
+
+    if not target_path.is_file():
+        hydrated_ws = await workspace_service.ensure_workspace_hydrated(current_user.id, repository_id)
+        target_path = (hydrated_ws / normalized_path).resolve()
+        try:
+            target_path.relative_to(hydrated_ws)
+        except ValueError:
+            raise BadRequestException("Invalid file path")
+
+        # Handle legacy indexed paths that still include the GitHub zipball root folder (e.g. owner-repo-sha/...)
+        if not target_path.is_file() and "/" in normalized_path:
+            stripped_rel = normalized_path.split("/", 1)[1]
+            candidate_path = (hydrated_ws / stripped_rel).resolve()
+            try:
+                candidate_path.relative_to(hydrated_ws)
+                if candidate_path.is_file():
+                    target_path = candidate_path
+            except ValueError:
+                pass
+
+    if target_path.is_file():
+        source_available = True
+        with open(target_path, "rb") as fh:
+            raw_bytes = fh.read(max_preview_bytes + 1)
+
+        if len(raw_bytes) > max_preview_bytes:
+            is_truncated = True
+            raw_bytes = raw_bytes[:max_preview_bytes]
+
+        if b"\x00" in raw_bytes[:8192]:
+            is_binary = True
+            source_available = False
+            source_unavailable_reason = "Binary file preview is disabled."
+        else:
+            content = raw_bytes.decode("utf-8", errors="replace")
+            lines = content.splitlines()
+            if len(lines) > max_preview_lines:
+                content = "\n".join(lines[:max_preview_lines])
+                is_truncated = True
+    else:
+        # Fallback 1: reconstruct from indexed CodeChunks if ephemeral disk workspace was cleared
+        from app.models.code_chunk import CodeChunk
+        chunk_res = await db.execute(
+            select(CodeChunk)
+            .where(CodeChunk.file_id == file_record.id)
+            .order_by(CodeChunk.chunk_index.asc())
+        )
+        chunks = list(chunk_res.scalars().all())
+        if chunks:
+            content = "\n".join(c.content for c in chunks)
+            source_available = True
+        elif repo.source_type.startswith("github") and repo.repository_url:
+            # Fallback 2: fetch raw file on-demand from GitHub (using GitHub App token or legacy OAuth/PAT) and cache
+            try:
+                access_token = await GitHubAppService.get_access_token_for_user(
+                    db, current_user.id
+                )
+
+                gh_owner, gh_repo = GitHubService.parse_github_url(repo.repository_url)
+                ref = repo.current_commit_sha or repo.default_branch or "main"
+                raw_bytes = await GitHubService.get_raw_file_content(
+                    gh_owner,
+                    gh_repo,
+                    normalized_path,
+                    ref=ref,
+                    access_token=access_token,
+                )
+                if raw_bytes is None and "/" in normalized_path:
+                    first_seg, rest_path = normalized_path.split("/", 1)
+                    if first_seg.lower().startswith(f"{gh_owner.lower()}-{gh_repo.lower()}-"):
+                        raw_bytes = await GitHubService.get_raw_file_content(
+                            gh_owner,
+                            gh_repo,
+                            rest_path,
+                            ref=ref,
+                            access_token=access_token,
+                        )
+                if raw_bytes is not None:
+                    if len(raw_bytes) > max_preview_bytes:
+                        is_truncated = True
+                        raw_bytes = raw_bytes[:max_preview_bytes]
+                    if b"\x00" in raw_bytes[:8192]:
+                        is_binary = True
+                        source_available = False
+                        source_unavailable_reason = "Binary file preview is disabled."
+                    else:
+                        content = raw_bytes.decode("utf-8", errors="replace")
+                        lines = content.splitlines()
+                        if len(lines) > max_preview_lines:
+                            content = "\n".join(lines[:max_preview_lines])
+                            is_truncated = True
+                        source_available = True
+                        try:
+                            target_path.parent.mkdir(parents=True, exist_ok=True)
+                            target_path.write_bytes(raw_bytes)
+                        except Exception:
+                            pass
+                else:
+                    source_unavailable_reason = (
+                        "File could not be retrieved from local storage or GitHub. "
+                        "If this is a private repository, connect GitHub in Settings or re-sync."
+                    )
+            except Exception as gh_err:
+                logger.warning("On-demand GitHub file fetch failed for %s: %s", normalized_path, gh_err)
+                source_unavailable_reason = "On-demand GitHub retrieval failed. Re-sync the repository to restore files."
+        else:
+            source_unavailable_reason = (
+                "Raw source file is no longer on ephemeral disk and no durable snapshot is cached. "
+                "Re-upload or re-sync the repository from Overview to restore full file contents."
+            )
+
+    line_count = len(content.splitlines()) if content else 0
+
+    return RepositoryFileContentResponse(
+        id=file_record.id,
+        repository_id=repository_id,
+        path=file_record.path,
+        name=file_record.name,
+        language=file_record.language,
+        size_bytes=file_record.size_bytes,
+        is_binary=is_binary,
+        is_truncated=is_truncated,
+        source_available=source_available,
+        source_unavailable_reason=source_unavailable_reason,
+        line_count=line_count,
+        content=content,
+        symbols=symbol_items,
+        imports=imports,
+        related_files=related_set,
+    )
 
 
 @router.get(
@@ -430,19 +679,21 @@ async def get_repository_overview(
     db: AsyncSession = Depends(get_db),
 ) -> RepositoryOverviewResponse:
     repo_repository = RepositoryRepository(db)
-    repo = await repo_repository.get_by_id(repository_id)
+    repo = await repo_repository.get_with_details(repository_id)
     if not repo:
         raise NotFoundException("Repository not found")
     if repo.owner_id != current_user.id:
         raise ForbiddenException("You do not have access to this repository")
 
-    file_repo = FileRepository(db)
-    job_repo = IngestionJobRepository(db)
-
-    branches = await file_repo.list_branches_by_repo(repository_id)
-    languages = await file_repo.list_languages_by_repo(repository_id)
-    manifests = await file_repo.list_manifests_by_repo(repository_id)
-    latest_job = await job_repo.get_latest_for_repository(repository_id)
+    branches = sorted(repo.branches or [], key=lambda b: b.name)
+    languages = sorted(repo.languages or [], key=lambda l: l.percentage, reverse=True)
+    manifests = sorted(repo.manifests or [], key=lambda m: m.file_path)
+    jobs = sorted(
+        repo.ingestion_jobs or [],
+        key=lambda j: j.created_at,
+        reverse=True,
+    )
+    latest_job = jobs[0] if jobs else None
 
     manifest_responses = []
     for m in manifests:

@@ -11,6 +11,32 @@ export default defineConfig(() => {
         '@': fileURLToPath(new URL('./src', import.meta.url)),
       },
     },
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'react-vendor',
+                test: /[\\/]node_modules[\\/](react|react-dom|react-router-dom)[\\/]/,
+              },
+              {
+                name: 'query-vendor',
+                test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
+              },
+              {
+                name: 'flow-vendor',
+                test: /[\\/]node_modules[\\/]@xyflow[\\/]/,
+              },
+              {
+                name: 'markdown-vendor',
+                test: /[\\/]node_modules[\\/](react-markdown|remark-gfm|unified|remark-|rehype-|mdast-|hast-|micromark)[\\/]/,
+              },
+            ],
+          },
+        },
+      },
+    },
     server: {
       proxy: {
         '/api': {

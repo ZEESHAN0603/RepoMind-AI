@@ -129,7 +129,7 @@ class ChatService:
         await self._verify_repo_access(session, repository_id, user_id)
         chat_repo = ChatRepository(session)
 
-        # Ensure conversation exists and is owned by user
+        # Ensure conversation exists, belongs to this repository, and is owned by user
         conv = await chat_repo.get_conversation(conversation_id)
         prior_messages: List[ChatMessage] = []
         if not conv:
@@ -140,6 +140,8 @@ class ChatService:
                 title=prompt[:40] + ("..." if len(prompt) > 40 else ""),
             )
             conv = await chat_repo.create_conversation(conv)
+        elif conv.repository_id != repository_id:
+            raise NotFoundException("Conversation not found for this repository")
         elif conv.user_id != user_id:
             raise ForbiddenException("You do not have access to this conversation")
         else:
@@ -169,6 +171,30 @@ class ChatService:
 
         has_evidence = len(retrieval.chunks) > 0
 
+        if not has_evidence and retrieval.retrieval_mode in ("unindexed", "retrieval_error"):
+            diagnostic_content = (
+                "This repository does not have any indexed code chunks yet, so I cannot read its files to answer your question. "
+                "Please ensure repository indexing/embedding has completed and try again."
+                if retrieval.retrieval_mode == "unindexed"
+                else f"Repository evidence retrieval failed ({retrieval.retrieval_error}). Please retry in a moment."
+            )
+            assistant_msg = ChatMessage(
+                conversation_id=conv.id,
+                role="assistant",
+                content=diagnostic_content,
+                confidence="unknown",
+                provider="system",
+                model="retrieval-diagnostic",
+                citations_json="[]",
+                token_count=0,
+            )
+            saved_msg = await chat_repo.add_message(assistant_msg)
+            if conv.title == "New repository inquiry":
+                conv.title = prompt[:45] + ("..." if len(prompt) > 45 else "")
+            conv.updated_at = datetime.now(timezone.utc)
+            await session.commit()
+            return saved_msg
+
         # Build citations strictly from retrieved chunks
         citations = [
             {
@@ -185,29 +211,41 @@ class ChatService:
             "You are RepoMind's expert software architecture and code intelligence assistant.\n"
             "Analyze the user's question using ONLY the provided repository evidence below.\n"
             "Rules:\n"
-            "1. Ground all statements in the retrieved source code.\n"
-            "2. If the repository does not contain enough evidence to answer accurately, explicitly state that it is UNKNOWN.\n"
-            "3. Never invent file paths, method signatures, line numbers, or passwords.\n"
+            "1. Ground all statements in the retrieved source code or repository documentation.\n"
+            "2. If the repository does not contain enough evidence to answer accurately, explicitly state what is missing.\n"
+            "3. Never invent file paths, method signatures, line numbers, or secrets.\n"
             "4. Clearly distinguish verified code facts from inferences.\n"
-            "5. Cite relevant file paths when discussing implementation details."
+            "5. Format your response cleanly in Markdown: start with a brief 1-2 sentence summary, then use short `###` section headings, concise bullet points, and inline backticks for file paths and symbol names."
         )
 
         llm_messages: List[AIChatMessage] = []
         for hist in prior_messages:
-            if hist.role in ("user", "assistant") and hist.content:
+            if hist.role not in ("user", "assistant") or not hist.content:
+                continue
+            # Ensure conversation history starts with a user turn and alternates roles cleanly
+            if not llm_messages and hist.role == "assistant":
+                continue
+            if llm_messages and llm_messages[-1].role == hist.role:
+                llm_messages[-1] = AIChatMessage(
+                    role=hist.role,
+                    content=f"{llm_messages[-1].content}\n\n{hist.content}",
+                )
+            else:
                 llm_messages.append(AIChatMessage(role=hist.role, content=hist.content))
 
-        llm_messages.append(
-            AIChatMessage(
-                role="user",
-                content=(
-                    f"--- REPOSITORY CONTEXT ---\n"
-                    f"{retrieval.assembled_context}\n\n"
-                    f"--- USER QUESTION ---\n"
-                    f"{prompt}"
-                ),
-            )
+        user_turn_content = (
+            f"--- REPOSITORY CONTEXT ---\n"
+            f"{retrieval.assembled_context}\n\n"
+            f"--- USER QUESTION ---\n"
+            f"{prompt}"
         )
+        if llm_messages and llm_messages[-1].role == "user":
+            llm_messages[-1] = AIChatMessage(
+                role="user",
+                content=f"{llm_messages[-1].content}\n\n{user_turn_content}",
+            )
+        else:
+            llm_messages.append(AIChatMessage(role="user", content=user_turn_content))
 
         # 4. Generate answer via NVIDIA NIM
         gen_result: GenerationResult = await self.provider_manager.generate_chat(

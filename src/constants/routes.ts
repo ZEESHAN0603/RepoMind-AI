@@ -12,7 +12,6 @@ export const APP_ROUTES = {
   REPOSITORY_DEPENDENCIES: '/repositories/:id/dependencies',
   REPOSITORY_UPDATES: '/repositories/:id/updates',
   REPOSITORY_DOCS: '/repositories/:id/docs',
-  REPOSITORY_ASSISTANT: '/repositories/:id/assistant',
   SETTINGS: '/settings',
 } as const;
 
@@ -25,7 +24,6 @@ export function getRepositoryRoute(
     | 'dependencies'
     | 'updates'
     | 'docs'
-    | 'assistant'
 ): string {
   const base = `/repositories/${encodeURIComponent(id)}`;
   return section ? `${base}/${section}` : base;

@@ -182,3 +182,32 @@ async def test_chat_suggestions_dynamic(db_session):
 
     assert len(suggestions) >= 2
     assert any("authenticate_client" in s for s in suggestions)
+
+
+@pytest.mark.asyncio
+async def test_ai_provider_error_handler_maps_timeout_and_rate_limit():
+    """Verifies AIProviderError exceptions map to structured HTTP 504/429 JSON responses."""
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.ai.exceptions import ProviderTimeoutError, RateLimitedError
+    from app.core.error_handlers import register_exception_handlers
+
+    test_app = FastAPI()
+    register_exception_handlers(test_app)
+
+    @test_app.get("/timeout")
+    async def trigger_timeout():
+        raise ProviderTimeoutError("NVIDIA request timed out", provider="nvidia")
+
+    @test_app.get("/rate-limit")
+    async def trigger_rate_limit():
+        raise RateLimitedError("NVIDIA rate limit exceeded", provider="nvidia")
+
+    async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as client:
+        timeout_res = await client.get("/timeout")
+        assert timeout_res.status_code == 504
+        assert timeout_res.json()["error"]["code"] == "TIMEOUT_ERROR"
+
+        rate_res = await client.get("/rate-limit")
+        assert rate_res.status_code == 429
+        assert rate_res.json()["error"]["code"] == "RATE_LIMITED"

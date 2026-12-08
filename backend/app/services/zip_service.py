@@ -27,6 +27,7 @@ class ZipService:
         cls,
         zip_path_or_bytes: Path | bytes,
         destination_dir: Path,
+        strip_root_folder: bool = True,
     ) -> Tuple[int, int]:
         """
         Securely inspects and extracts a ZIP archive into destination_dir.
@@ -98,7 +99,7 @@ class ZipService:
             # Check if all files are inside a common root folder (e.g. repo-main/)
             names = [m.filename.replace("\\", "/").strip("/") for m in infolist if m.filename.strip("/")]
             strip_prefix = ""
-            if names:
+            if strip_root_folder and names:
                 first_parts = [n.split("/")[0] for n in names]
                 if len(set(first_parts)) == 1 and all("/" in n for n in names if not n.endswith("/")):
                     strip_prefix = first_parts[0] + "/"

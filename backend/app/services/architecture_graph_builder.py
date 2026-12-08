@@ -18,16 +18,40 @@ class ArchitectureGraphBuilder:
     """
 
     LAYER_X_POSITIONS = {
-        "frontend_page": 50,
-        "frontend": 400,
-        "api": 750,
-        "backend": 1100,
-        "ai": 1100,
-        "worker": 1100,
-        "database": 1450,
-        "utility": 1800,
-        "external": 2150,
-        "internal": 1100,
+        "frontend_page": 40,
+        "frontend": 380,
+        "api": 720,
+        "authentication": 1060,
+        "backend": 1400,
+        "ai": 1740,
+        "worker": 1740,
+        "database": 2080,
+        "utility": 2420,
+        "external": 2760,
+        "internal": 1400,
+    }
+
+    PROMINENT_EXTERNAL_PACKAGES = {
+        "react",
+        "fastapi",
+        "sqlalchemy",
+        "pydantic",
+        "radix-ui",
+        "tailwindcss",
+        "express",
+        "httpx",
+        "axios",
+        "supabase",
+        "redis",
+        "celery",
+        "openai",
+        "anthropic",
+        "prisma",
+        "mongoose",
+        "zustand",
+        "alembic",
+        "stripe",
+        "boto3",
     }
 
     def __init__(
@@ -158,8 +182,8 @@ class ArchitectureGraphBuilder:
                             }
                 elif is_ext:
                     # Capture prominent third-party packages as external nodes
-                    pkg = imp.source_module.split("/")[0].lstrip("@")
-                    if pkg in ("react", "fastapi", "sqlalchemy", "pydantic", "radix-ui", "tailwindcss", "express"):
+                    pkg = imp.source_module.split("/")[0].split(".")[0].lstrip("@")
+                    if pkg in self.PROMINENT_EXTERNAL_PACKAGES:
                         ext_id = f"ext:{pkg}"
                         if ext_id not in external_nodes:
                             external_nodes[ext_id] = {
@@ -190,8 +214,8 @@ class ArchitectureGraphBuilder:
         # 3. Detect Frontend-to-Backend API calls
         self._link_frontend_api_calls(raw_nodes, raw_edges)
 
-        # 4. Assign 2D Layered Coordinates
-        self._calculate_layered_positions(raw_nodes)
+        # 4. Assign 2D Layered Coordinates (ordered by connectivity within each layer)
+        self._calculate_layered_positions(raw_nodes, raw_edges)
 
         nodes_list = list(raw_nodes.values())
         edges_list = list(raw_edges.values())
@@ -243,8 +267,18 @@ class ArchitectureGraphBuilder:
                                 "confidence": "inferred",
                             }
 
-    def _calculate_layered_positions(self, nodes: Dict[str, Any]) -> None:
+    def _calculate_layered_positions(
+        self,
+        nodes: Dict[str, Any],
+        edges: Optional[Dict[str, Any]] = None,
+    ) -> None:
         """Assigns non-overlapping (x, y) coordinates based on architectural layer columns."""
+        degree_map: Dict[str, int] = defaultdict(int)
+        if edges:
+            for e in edges.values():
+                degree_map[e["source"]] += 1
+                degree_map[e["target"]] += 1
+
         layer_buckets: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
 
         for n in nodes.values():
@@ -259,14 +293,13 @@ class ArchitectureGraphBuilder:
 
             layer_buckets[bucket_key].append(n)
 
-        # Position each column
+        # Position each column, prioritizing connected hubs near the top
         for bucket_key, node_list in layer_buckets.items():
-            x = self.LAYER_X_POSITIONS.get(bucket_key, 1100)
-            # Sort alphabetically by label for visual consistency
-            node_list.sort(key=lambda item: item["label"])
+            x = self.LAYER_X_POSITIONS.get(bucket_key, 1400)
+            node_list.sort(key=lambda item: (-degree_map.get(item["id"], 0), item["label"]))
 
             for idx, node in enumerate(node_list):
-                y = 50 + (idx * 140)
+                y = 50 + (idx * 150)
                 node["position"] = {"x": float(x), "y": float(y)}
 
     def _generate_view_slices(

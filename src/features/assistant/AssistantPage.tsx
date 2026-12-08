@@ -11,7 +11,9 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
 import { Link, useParams } from 'react-router-dom';
+import remarkGfm from 'remark-gfm';
 import { toast } from 'sonner';
 import { ConfidenceBadge } from '@/components/common/ConfidenceBadge';
 import { ErrorState } from '@/components/common/ErrorState';
@@ -33,6 +35,7 @@ export function AssistantPage() {
   const [activeConvId, setActiveConvId] = useState<string>('');
   const [promptInput, setPromptInput] = useState('');
   const [sendError, setSendError] = useState<string | null>(null);
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -67,41 +70,62 @@ export function AssistantPage() {
 
   const sendMutation = useMutation({
     mutationFn: async (text: string) => {
-      const convId = activeConvId || `conv-${id}-${Date.now()}`;
-      if (!activeConvId) setActiveConvId(convId);
+      let convId = activeConvId;
+      if (!convId) {
+        if (assistantService.createConversation) {
+          const created = await assistantService.createConversation(id);
+          convId = created.id;
+        } else {
+          convId = `conv-${id}-${Date.now()}`;
+        }
+        setActiveConvId(convId);
+      }
       return assistantService.sendMessage(id, convId, text);
     },
     onSuccess: () => {
       setSendError(null);
+      setLastFailedPrompt(null);
       setPromptInput('');
       queryClient.invalidateQueries({
         queryKey: ['assistant-conversations', id],
       });
     },
-    onError: (err) => {
+    onError: (err, text) => {
+      setLastFailedPrompt(text);
       setSendError(
         err instanceof Error
           ? err.message
-          : 'Failed to generate sample assistant response.'
+          : 'Failed to generate assistant response.'
       );
     },
   });
 
-  const handleNewConversation = () => {
-    const newId = `conv-${id}-${Date.now()}`;
-    const newConv: AssistantConversation = {
-      id: newId,
-      repositoryId: id,
-      title: 'New repository inquiry',
-      updatedAt: new Date().toISOString(),
-      messages: [],
-    };
-    queryClient.setQueryData(
-      ['assistant-conversations', id],
-      (old: AssistantConversation[] | undefined) => [newConv, ...(old ?? [])]
-    );
-    setActiveConvId(newId);
-    setSendError(null);
+  const handleNewConversation = async () => {
+    try {
+      const newConv: AssistantConversation = assistantService.createConversation
+        ? await assistantService.createConversation(id)
+        : {
+            id: `conv-${id}-${Date.now()}`,
+            repositoryId: id,
+            title: 'New repository inquiry',
+            updatedAt: new Date().toISOString(),
+            messages: [],
+          };
+      queryClient.setQueryData(
+        ['assistant-conversations', id],
+        (old: AssistantConversation[] | undefined) => [
+          newConv,
+          ...(old ?? []).filter((c) => c.id !== newConv.id),
+        ]
+      );
+      setActiveConvId(newConv.id);
+      setSendError(null);
+      setLastFailedPrompt(null);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : 'Unable to create conversation.'
+      );
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -242,7 +266,7 @@ export function AssistantPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
                         <div className="flex items-center gap-2">
                           <span className="text-xs font-semibold text-foreground">
-                            Sample Assistant Output
+                            RepoMind AI Assistant
                           </span>
                           {msg.confidence && (
                             <ConfidenceBadge confidence={msg.confidence} />
@@ -270,9 +294,17 @@ export function AssistantPage() {
                       </div>
                     )}
 
-                    <p className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap">
-                      {msg.content}
-                    </p>
+                    {msg.role === 'assistant' ? (
+                      <div className="prose prose-sm dark:prose-invert max-w-none text-xs sm:text-sm leading-relaxed break-words">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {msg.content}
+                        </ReactMarkdown>
+                      </div>
+                    ) : (
+                      <p className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap">
+                        {msg.content}
+                      </p>
+                    )}
 
                     {msg.codeBlock && (
                       <div className="overflow-hidden rounded-lg border border-border bg-card">
@@ -311,27 +343,46 @@ export function AssistantPage() {
               {sendMutation.isPending && (
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <Loader2 className="size-4 animate-spin text-primary" />
-                  <span>Preparing sample repository-grounded response...</span>
+                  <span>Analyzing repository context and generating grounded answer...</span>
                 </div>
               )}
 
               {sendError && (
                 <div
                   role="alert"
-                  className="flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive"
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
                     <AlertCircle className="size-4 shrink-0" />
-                    <span>{sendError}</span>
+                    <span className="break-words">{sendError}</span>
                   </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    onClick={() => setSendError(null)}
-                  >
-                    Dismiss
-                  </Button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {lastFailedPrompt && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={sendMutation.isPending}
+                        onClick={() => {
+                          setSendError(null);
+                          sendMutation.mutate(lastFailedPrompt);
+                        }}
+                      >
+                        Retry
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() => {
+                        setSendError(null);
+                        setLastFailedPrompt(null);
+                      }}
+                    >
+                      Dismiss
+                    </Button>
+                  </div>
                 </div>
               )}
 

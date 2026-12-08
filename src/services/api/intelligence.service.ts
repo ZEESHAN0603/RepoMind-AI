@@ -15,10 +15,11 @@ import type {
   RegisterPayload,
   RepositoryFileNode,
   RepositoryUpdatesData,
+  UpdateRunDetail,
 } from '@/types';
 
 export interface ExplorerService {
-  getFileTree(repositoryId: string): Promise<RepositoryFileNode[]>;
+  getFileTree(repositoryId: string, maxDepth?: number): Promise<RepositoryFileNode[]>;
   getFileIntelligence(
     repositoryId: string,
     filePath: string
@@ -26,7 +27,10 @@ export interface ExplorerService {
 }
 
 export interface ArchitectureService {
-  getArchitectureGraph(repositoryId: string): Promise<ArchitectureGraphData>;
+  getArchitectureGraph(
+    repositoryId: string,
+    forceRefresh?: boolean
+  ): Promise<ArchitectureGraphData>;
 }
 
 export interface ExecutionService {
@@ -45,9 +49,27 @@ export interface DependencyService {
 }
 
 export interface UpdatesService {
-  getRepositoryUpdates(repositoryId: string): Promise<RepositoryUpdatesData>;
-  triggerIncrementalReindex(repositoryId: string): Promise<RepositoryUpdatesData>;
-  getUpdateRunDetail?(repositoryId: string, runId: string): Promise<any>;
+  getRepositoryUpdates(
+    repositoryId: string,
+    page?: number,
+    perPage?: number
+  ): Promise<RepositoryUpdatesData>;
+  triggerIncrementalReindex(
+    repositoryId: string,
+    targetCommitSha?: string
+  ): Promise<RepositoryUpdatesData>;
+  getUpdateRunDetail?(repositoryId: string, runId: string): Promise<UpdateRunDetail>;
+  getCommitChanges?(repositoryId: string, commitSha: string): Promise<{
+    sha: string;
+    shortSha: string;
+    message: string;
+    authorName?: string;
+    totalAdditions: number;
+    totalDeletions: number;
+    totalFiles: number;
+    fileChanges: import('@/types').ChangedFileItem[];
+  }>;
+  deleteUpdateRun?(repositoryId: string, runId: string): Promise<void>;
   generateExplanation?(repositoryId: string, runId: string, focus?: string): Promise<string>;
   compareVersions?(repositoryId: string, baseSha?: string, targetSha?: string): Promise<any>;
 }
@@ -67,6 +89,10 @@ export interface DocumentationService {
 
 export interface AssistantService {
   getConversations(repositoryId: string): Promise<AssistantConversation[]>;
+  createConversation?(
+    repositoryId: string,
+    title?: string
+  ): Promise<AssistantConversation>;
   getSuggestedQuestions(repositoryId: string): Promise<string[]>;
   sendMessage(
     repositoryId: string,

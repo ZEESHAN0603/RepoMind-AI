@@ -44,15 +44,23 @@ async def _verify_repo_access(repository_id: str, user_id: str, db: AsyncSession
     response_model=UpdateHistoryResponse,
     status_code=status.HTTP_200_OK,
     summary="Get repository update history",
-    description="Returns timeline of analyzed update runs, versions, and sync status.",
+    description="Returns timeline of analyzed update runs, paginated GitHub commit history, versions, and sync status.",
 )
 async def get_repository_update_history(
     repository_id: str,
+    page: int = Query(1, ge=1, description="GitHub commit history page number"),
+    per_page: int = Query(20, ge=1, le=100, description="GitHub commits per page"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> UpdateHistoryResponse:
     await _verify_repo_access(repository_id, current_user.id, db)
-    history_data = await update_service.get_history(db, repository_id, current_user.id)
+    history_data = await update_service.get_history(
+        db,
+        repository_id,
+        current_user.id,
+        page=page,
+        per_page=per_page,
+    )
     return UpdateHistoryResponse.model_validate(history_data)
 
 
@@ -81,6 +89,40 @@ async def create_update_analysis(
         include_ai_summary=payload.include_ai_summary,
     )
     return UpdateRunResponse.model_validate(run)
+
+
+@router.get(
+    "/{repository_id}/updates/commits/{commit_sha}",
+    status_code=status.HTTP_200_OK,
+    summary="Preview GitHub commit changes",
+    description="Fetches live changed files and diffs for a GitHub commit without creating a persisted analysis run.",
+)
+async def get_commit_changes_preview(
+    repository_id: str,
+    commit_sha: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    await _verify_repo_access(repository_id, current_user.id, db)
+    return await update_service.get_commit_changes_preview(
+        db, repository_id, current_user.id, commit_sha
+    )
+
+
+@router.delete(
+    "/{repository_id}/updates/{update_run_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete update analysis run",
+    description="Deletes a persisted update analysis run report.",
+)
+async def delete_update_run(
+    repository_id: str,
+    update_run_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await _verify_repo_access(repository_id, current_user.id, db)
+    await update_service.delete_update_run(db, repository_id, update_run_id)
 
 
 @router.get(

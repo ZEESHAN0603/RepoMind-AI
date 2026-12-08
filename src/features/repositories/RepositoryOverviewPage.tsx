@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   BookOpen,
@@ -11,12 +11,13 @@ import {
   Lock,
   MessageSquareCode,
   Network,
+  RefreshCw,
   Share2,
 } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
+import { toast } from 'sonner';
 import { ConfidenceBadge } from '@/components/common/ConfidenceBadge';
 import { ErrorState } from '@/components/common/ErrorState';
-import { SampleDataBanner } from '@/components/common/SampleDataBanner';
 import { StatusText } from '@/components/common/StatusText';
 import { Button } from '@/components/ui/button';
 import {
@@ -50,15 +51,40 @@ function renderFolderPreview(nodes: RepositoryFileNode[], depth = 0) {
 
 export function RepositoryOverviewPage() {
   const { id = 'repo-cloud-gateway' } = useParams<{ id: string }>();
+  const queryClient = useQueryClient();
 
   const overviewQuery = useQuery({
     queryKey: ['repository-overview', id],
     queryFn: () => repositoryService.getRepositoryOverview(id),
+    refetchInterval: (query) => {
+      const status = query.state.data?.repository.status;
+      return status === 'ingesting' || status === 'queued' ? 3000 : false;
+    },
+  });
+
+  const syncMutation = useMutation({
+    mutationFn: () => {
+      if (!repositoryService.syncRepository) {
+        throw new Error('Re-sync is not supported by this repository provider.');
+      }
+      return repositoryService.syncRepository(id);
+    },
+    onSuccess: () => {
+      toast.success('Repository re-sync started. Refreshing index in the background.');
+      queryClient.invalidateQueries({ queryKey: ['repository-overview', id] });
+      queryClient.invalidateQueries({ queryKey: ['file-tree', id] });
+      queryClient.invalidateQueries({ queryKey: ['file-tree-preview', id] });
+      queryClient.invalidateQueries({ queryKey: ['file-intelligence', id] });
+      queryClient.invalidateQueries({ queryKey: ['execution-workspace', id] });
+    },
+    onError: (err: unknown) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to start repository re-sync.');
+    },
   });
 
   const treeQuery = useQuery({
-    queryKey: ['file-tree', id],
-    queryFn: () => explorerService.getFileTree(id),
+    queryKey: ['file-tree-preview', id],
+    queryFn: () => explorerService.getFileTree(id, 2),
   });
 
   if (overviewQuery.isError) {
@@ -129,12 +155,6 @@ export function RepositoryOverviewPage() {
       to: getRepositoryRoute(id, 'docs'),
       icon: BookOpen,
     },
-    {
-      label: 'AI Assistant',
-      desc: 'Sample Q&A with code citations',
-      to: getRepositoryRoute(id, 'assistant'),
-      icon: MessageSquareCode,
-    },
   ];
 
   return (
@@ -185,16 +205,33 @@ export function RepositoryOverviewPage() {
               Open Explorer
             </Link>
           </Button>
-          <Button asChild variant="outline" size="sm">
-            <Link to={getRepositoryRoute(id, 'assistant')}>
-              <MessageSquareCode className="mr-1.5 size-4" />
-              Ask Assistant
-            </Link>
+          {repository.sourceType === 'github' && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={syncMutation.isPending || repository.status === 'ingesting'}
+              onClick={() => syncMutation.mutate()}
+            >
+              <RefreshCw
+                className={`mr-1.5 size-4 ${syncMutation.isPending || repository.status === 'ingesting' ? 'animate-spin' : ''}`}
+              />
+              {syncMutation.isPending || repository.status === 'ingesting'
+                ? 'Syncing...'
+                : 'Re-sync'}
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => window.dispatchEvent(new CustomEvent('repomind:open-assistant'))}
+          >
+            <MessageSquareCode className="mr-1.5 size-4" />
+            Ask Assistant
           </Button>
         </div>
       </div>
-
-      <SampleDataBanner />
 
       {/* Stats Strip */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -281,11 +318,16 @@ export function RepositoryOverviewPage() {
             <CardHeader>
               <CardTitle className="text-base">Important Modules</CardTitle>
               <CardDescription>
-                Key files and architectural entry points identified in sample index
+                Key files and architectural entry points identified in repository index
               </CardDescription>
             </CardHeader>
             <CardContent className="divide-y divide-border p-0">
-              {importantModules.map((mod) => (
+              {importantModules.length === 0 ? (
+                <p className="px-6 py-4 text-xs text-muted-foreground">
+                  Open Architecture or Dependencies to inspect module-level entry points.
+                </p>
+              ) : (
+                importantModules.map((mod) => (
                 <div
                   key={mod.path}
                   className="flex flex-col gap-2 px-6 py-3.5 sm:flex-row sm:items-center sm:justify-between"
@@ -306,7 +348,8 @@ export function RepositoryOverviewPage() {
                     <p className="text-xs text-muted-foreground">{mod.role}</p>
                   </div>
                 </div>
-              ))}
+              ))
+              )}
             </CardContent>
           </Card>
 
@@ -314,7 +357,7 @@ export function RepositoryOverviewPage() {
             <CardHeader className="flex flex-row items-center justify-between">
               <div>
                 <CardTitle className="text-base">Recent Commits</CardTitle>
-                <CardDescription>Sample commit history snapshot</CardDescription>
+                <CardDescription>Latest indexed repository snapshot</CardDescription>
               </div>
               <Button asChild variant="ghost" size="sm">
                 <Link to={getRepositoryRoute(id, 'updates')}>

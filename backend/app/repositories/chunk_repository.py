@@ -161,3 +161,61 @@ class ChunkRepository:
 
         scored_chunks.sort(key=lambda x: x[1], reverse=True)
         return scored_chunks[:top_k]
+
+    async def search_chunks_by_keywords_or_filename(
+        self,
+        repo_id: str,
+        query: str,
+        top_k: int = 8,
+    ) -> List[Tuple[CodeChunk, float]]:
+        """
+        Deterministic keyword and file-path fallback retrieval strictly scoped to repo_id.
+        Useful for filename queries (e.g. README, package.json) or when vector similarity
+        is below threshold or embeddings are unavailable.
+        """
+        import re
+
+        stopwords = {
+            "the", "and", "for", "with", "this", "that", "what", "does", "how",
+            "are", "from", "into", "about", "there", "where", "which", "tell",
+            "explain", "show", "give", "find", "file", "files", "repo", "repository",
+            "code", "codebase", "project", "please", "can", "you", "have", "has",
+        }
+        raw_tokens = re.findall(r"[a-zA-Z0-9_.\-/]+", (query or "").lower())
+        tokens = [t.strip("./-_") for t in raw_tokens if len(t.strip("./-_")) >= 2]
+        keywords = [t for t in tokens if t not in stopwords]
+        if not keywords:
+            keywords = tokens
+
+        stmt = (
+            select(CodeChunk)
+            .options(selectinload(CodeChunk.file))
+            .where(CodeChunk.repository_id == repo_id)
+        )
+        res = await self.session.execute(stmt)
+        chunks = list(res.scalars().all())
+        if not chunks:
+            return []
+
+        scored: List[Tuple[CodeChunk, float]] = []
+        for chunk in chunks:
+            file_path = (chunk.file.path if chunk.file else "").lower()
+            content_lower = (chunk.content or "").lower()
+            score = 0.0
+
+            for kw in keywords:
+                if kw in file_path:
+                    score += 0.55
+                if kw in content_lower:
+                    score += 0.15
+
+            # General overview queries (e.g. "what does this project do") should boost README/overview
+            if not keywords or any(w in (query or "").lower() for w in ("overview", "summary", "purpose", "readme", "about")):
+                if "readme" in file_path:
+                    score += 0.45
+
+            if score > 0.0:
+                scored.append((chunk, round(min(0.95, score), 4)))
+
+        scored.sort(key=lambda x: x[1], reverse=True)
+        return scored[:top_k]

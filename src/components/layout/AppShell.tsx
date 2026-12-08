@@ -22,7 +22,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Link,
   NavLink,
@@ -62,6 +62,12 @@ import { APP_ROUTES, getRepositoryRoute } from '@/constants/routes';
 import { cn } from '@/lib/utils';
 import { repositoryService } from '@/services';
 import { useAuthStore } from '@/stores/auth.store';
+
+const FloatingAssistant = lazy(() =>
+  import('@/features/assistant/FloatingAssistant').then((m) => ({
+    default: m.FloatingAssistant,
+  }))
+);
 
 interface NotificationItem {
   id: string;
@@ -165,7 +171,6 @@ export function AppShell() {
       'dependencies',
       'updates',
       'docs',
-      'assistant',
     ] as const;
     return validSections.find((s) => s === segment);
   }, [location.pathname, routeRepoId]);
@@ -193,7 +198,6 @@ export function AppShell() {
         dependencies: 'Dependency Analysis',
         updates: 'Repository Updates',
         docs: 'Documentation Center',
-        assistant: 'AI Assistant',
       };
       const segment = path.split('/').pop() ?? '';
       const isSection = Object.keys(sectionMap).includes(segment);
@@ -253,12 +257,6 @@ export function AppShell() {
         label: 'Documentation',
         to: getRepositoryRoute(routeRepoId, 'docs'),
         icon: BookOpen,
-        end: false,
-      },
-      {
-        label: 'AI Assistant',
-        to: getRepositoryRoute(routeRepoId, 'assistant'),
-        icon: MessageSquareCode,
         end: false,
       },
     ];
@@ -791,7 +789,6 @@ export function AppShell() {
                           ['Dependencies', 'dependencies'],
                           ['Updates', 'updates'],
                           ['Docs', 'docs'],
-                          ['Assistant', 'assistant'],
                         ] as const
                       ).map(([label, section]) => (
                         <button
@@ -830,6 +827,15 @@ export function AppShell() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {routeRepoId && (
+        <Suspense fallback={null}>
+          <FloatingAssistant
+            repositoryId={routeRepoId}
+            repositoryName={activeRepo ? `${activeRepo.owner}/${activeRepo.name}` : undefined}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -103,3 +103,21 @@ export const useAuthStore = create<AuthState>((set) => ({
 
   clearError: () => set({ error: null }),
 }));
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('repomind:auth-expired', () => {
+    try {
+      window.localStorage.removeItem(APP_CONFIG.AUTH_STORAGE_KEY);
+      window.localStorage.removeItem('repomind_access_token');
+      window.localStorage.removeItem('repomind_refresh_token');
+    } catch {
+      // ignore
+    }
+    useAuthStore.setState({
+      user: null,
+      isAuthenticated: false,
+      isLoading: false,
+      error: 'Your session has expired. Please sign in again.',
+    });
+  });
+}

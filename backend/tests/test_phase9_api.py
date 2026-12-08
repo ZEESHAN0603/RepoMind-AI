@@ -125,3 +125,88 @@ async def test_update_intelligence_endpoints_end_to_end(client: AsyncClient):
         headers={"Authorization": f"Bearer {other_token}"},
     )
     assert forbidden_res.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_github_commit_history_pagination_and_error_handling(client: AsyncClient):
+    from unittest.mock import AsyncMock, patch
+
+    token = await get_auth_token(client, "gh_history@repomind.ai")
+    auth_headers = {"Authorization": f"Bearer {token}"}
+
+    # Create a GitHub-backed repository via mocked GitHub metadata
+    with patch("app.services.github_service.GitHubService.get_repository_metadata", new_callable=AsyncMock) as mock_meta, \
+         patch("app.services.github_service.GitHubService.get_repository_branches", new_callable=AsyncMock) as mock_branches, \
+         patch("app.services.github_service.GitHubService.get_latest_commit_sha", new_callable=AsyncMock) as mock_sha, \
+         patch("app.api.v1.endpoints.repositories.BackgroundTasks.add_task"):
+        mock_meta.return_value = {
+            "name": "sample-repo",
+            "owner": "acme",
+            "full_name": "acme/sample-repo",
+            "default_branch": "main",
+            "visibility": "public",
+            "is_private": False,
+            "is_archived": False,
+            "description": "Sample",
+            "size_kb": 100,
+            "html_url": "https://github.com/acme/sample-repo",
+        }
+        mock_branches.return_value = [{"name": "main", "commit_sha": "sha1111111111111"}]
+        mock_sha.return_value = "sha1111111111111"
+
+        create_res = await client.post(
+            "/api/v1/repositories",
+            headers=auth_headers,
+            json={"repository_url": "https://github.com/acme/sample-repo", "branch": "main"},
+        )
+        assert create_res.status_code == 201
+        repo_id = create_res.json()["id"]
+
+    # Mock paginated GitHub commits
+    with patch("app.services.update_service.GitHubService.list_recent_commits", new_callable=AsyncMock) as mock_list:
+        mock_list.return_value = [
+            {
+                "sha": "sha2222222222222",
+                "short_sha": "sha2222",
+                "message": "feat: add second commit",
+                "author_name": "Alice",
+                "author_email": "alice@example.com",
+                "author_date": "2026-12-05T10:00:00Z",
+                "html_url": "https://github.com/acme/sample-repo/commit/sha2222222222222",
+            },
+            {
+                "sha": "sha1111111111111",
+                "short_sha": "sha1111",
+                "message": "chore: initial commit",
+                "author_name": "Bob",
+                "author_email": "bob@example.com",
+                "author_date": "2026-12-04T10:00:00Z",
+                "html_url": "https://github.com/acme/sample-repo/commit/sha1111111111111",
+            },
+        ]
+
+        hist_res = await client.get(
+            f"/api/v1/repositories/{repo_id}/updates/history?page=1&per_page=2",
+            headers=auth_headers,
+        )
+        assert hist_res.status_code == 200
+        data = hist_res.json()
+        assert len(data["commit_history"]) == 2
+        assert data["commit_history"][0]["sha"] == "sha2222222222222"
+        assert data["latest_remote_sha"] == "sha2222222222222"
+        assert data["has_more_commits"] is True
+        assert data["commit_history_page"] == 1
+        assert data["commit_history_per_page"] == 2
+
+    # Mock GitHub API failure -> graceful degradation
+    with patch("app.services.update_service.GitHubService.list_recent_commits", new_callable=AsyncMock) as mock_err:
+        mock_err.side_effect = RuntimeError("GitHub rate limit exceeded")
+        err_res = await client.get(
+            f"/api/v1/repositories/{repo_id}/updates/history",
+            headers=auth_headers,
+        )
+        assert err_res.status_code == 200
+        err_data = err_res.json()
+        assert err_data["remote_check_failed"] is True
+        assert "rate limit" in (err_data["remote_check_error"] or "").lower()
+

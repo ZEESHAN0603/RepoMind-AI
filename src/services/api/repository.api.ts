@@ -74,18 +74,14 @@ export const apiRepositoryService: RepositoryService = {
   },
 
   async getRepository(id: string): Promise<Repository> {
-    const [repoRes, overviewRes] = await Promise.all([
-      apiFetch(`/repositories/${id}`),
-      apiFetch(`/repositories/${id}/overview`),
-    ]);
+    const overviewRes = await apiFetch(`/repositories/${id}/overview`);
 
-    if (!repoRes.ok) {
-      throw new Error(`Repository not found (${repoRes.statusText})`);
+    if (!overviewRes.ok) {
+      throw new Error(`Repository not found (${overviewRes.statusText})`);
     }
 
-    const raw = await repoRes.json();
-    const overview = overviewRes.ok ? await overviewRes.json() : undefined;
-    return mapBackendRepoToFrontend(raw, overview);
+    const overview = await overviewRes.json();
+    return mapBackendRepoToFrontend(overview.repository, overview);
   },
 
   async getRepositoryOverview(id: string): Promise<RepositoryOverviewDetails> {
@@ -234,6 +230,24 @@ export const apiRepositoryService: RepositoryService = {
 
     const updated = await res.json();
     return mapBackendRepoToFrontend(updated);
+  },
+
+  async syncRepository(id: string): Promise<{ id: string; status: string }> {
+    const res = await apiFetch(`/repositories/${id}/sync`, {
+      method: 'POST',
+    });
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          `Failed to re-sync repository: ${res.statusText}`
+      );
+    }
+
+    const job = await res.json();
+    return { id: job.id, status: job.status };
   },
 
   async deleteRepository(id: string): Promise<void> {
