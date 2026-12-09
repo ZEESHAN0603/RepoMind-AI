@@ -8,7 +8,12 @@ from app.core.config import settings
 def _get_fernet_key() -> bytes:
     """Derives or returns a valid 32-byte URL-safe base64 key for Fernet symmetric encryption."""
     custom_key = settings.GITHUB_TOKEN_ENCRYPTION_KEY.strip()
+    is_prod = (settings.APP_ENV or "").strip().lower() == "production"
     if custom_key:
+        if is_prod and custom_key == settings.JWT_SECRET.strip():
+            raise RuntimeError(
+                "GITHUB_TOKEN_ENCRYPTION_KEY must be independent from JWT_SECRET in production."
+            )
         try:
             # Validate if it's already a valid Fernet key
             Fernet(custom_key.encode())
@@ -18,7 +23,11 @@ def _get_fernet_key() -> bytes:
             hashed = hashlib.sha256(custom_key.encode()).digest()
             return base64.urlsafe_b64encode(hashed)
     else:
-        # Deterministically derive 32-byte key from JWT_SECRET
+        if is_prod:
+            raise RuntimeError(
+                "GITHUB_TOKEN_ENCRYPTION_KEY must be configured independently in production."
+            )
+        # Deterministically derive 32-byte key from JWT_SECRET in non-production environments
         hashed = hashlib.sha256(settings.JWT_SECRET.encode()).digest()
         return base64.urlsafe_b64encode(hashed)
 

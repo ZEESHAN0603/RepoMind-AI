@@ -7,16 +7,18 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.db.diagnostic import mask_database_url
 from app.core.logging import logger
 
-# Strictly ordered to satisfy foreign key constraints during copy
+# Strictly ordered to satisfy foreign key constraints during copy (covers all 30 models)
 MIGRATION_TABLE_ORDER: List[str] = [
     "users",
     "refresh_tokens",
     "repositories",
     "github_connections",
+    "github_authorized_repositories",
     "repository_branches",
     "repository_files",
     "repository_languages",
     "repository_manifests",
+    "repository_snapshots",
     "repository_ingestion_jobs",
     "code_symbols",
     "code_imports_exports",
@@ -30,6 +32,20 @@ MIGRATION_TABLE_ORDER: List[str] = [
     "dependency_snapshots",
     "chat_conversations",
     "chat_messages",
+    "repository_versions",
+    "repository_update_runs",
+    "version_file_changes",
+    "version_symbol_changes",
+    "version_impact_records",
+    "repository_documents",
+    "repository_document_versions",
+    "user_usage_summaries",
+    "user_usage_periods",
+    "storage_cleanup_tasks",
+    "rate_limit_buckets",
+    "github_oauth_nonces",
+    "github_webhook_deliveries",
+    "worker_heartbeats",
 ]
 
 
@@ -95,9 +111,16 @@ async def copy_table_data(
                 count_res = await src_conn.execute(text(f"SELECT COUNT(*) FROM {table_name}"))
                 src_count = count_res.scalar() or 0
 
-                reconciliation[table_name] = {"source_rows": src_count, "target_rows": 0}
+                reconciliation[table_name] = {
+                    "source_rows": src_count,
+                    "target_rows": 0,
+                    "inserted_rows": 0,
+                    "skipped_existing_rows": 0,
+                }
 
                 if src_count == 0:
+                    tgt_count_res = await tgt_conn.execute(text(f"SELECT COUNT(*) FROM {table_name}"))
+                    reconciliation[table_name]["target_rows"] = tgt_count_res.scalar() or 0
                     continue
 
                 # 2. Read all column names and rows from source
@@ -106,15 +129,25 @@ async def copy_table_data(
                 rows = rows_res.fetchall()
 
                 if not dry_run and rows:
-                    cols_str = ", ".join(column_names)
-                    placeholders = ", ".join([f":{col}" for col in column_names])
-                    insert_stmt = text(f"INSERT INTO {table_name} ({cols_str}) VALUES ({placeholders})")
+                    rows_to_insert = rows
+                    if "id" in column_names:
+                        id_idx = column_names.index("id")
+                        existing_res = await tgt_conn.execute(text(f"SELECT id FROM {table_name}"))
+                        existing_ids = {r[0] for r in existing_res.fetchall()}
+                        rows_to_insert = [r for r in rows if r[id_idx] not in existing_ids]
+                        reconciliation[table_name]["skipped_existing_rows"] = len(rows) - len(rows_to_insert)
 
-                    # Batch insert into target
-                    for i in range(0, len(rows), batch_size):
-                        batch = [dict(zip(column_names, row)) for row in rows[i : i + batch_size]]
-                        await tgt_conn.execute(insert_stmt, batch)
-                    await tgt_conn.commit()
+                    if rows_to_insert:
+                        cols_str = ", ".join(column_names)
+                        placeholders = ", ".join([f":{col}" for col in column_names])
+                        insert_stmt = text(f"INSERT INTO {table_name} ({cols_str}) VALUES ({placeholders})")
+
+                        # Batch insert into target without overwriting existing records
+                        for i in range(0, len(rows_to_insert), batch_size):
+                            batch = [dict(zip(column_names, row)) for row in rows_to_insert[i : i + batch_size]]
+                            await tgt_conn.execute(insert_stmt, batch)
+                        await tgt_conn.commit()
+                        reconciliation[table_name]["inserted_rows"] = len(rows_to_insert)
 
                 # 3. Check target count
                 tgt_count_res = await tgt_conn.execute(text(f"SELECT COUNT(*) FROM {table_name}"))

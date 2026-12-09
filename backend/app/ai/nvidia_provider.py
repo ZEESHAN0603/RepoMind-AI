@@ -116,10 +116,13 @@ class NvidiaProvider(BaseLLMProvider):
             )
 
     def _sanitize_error_text(self, text: str) -> str:
-        """Removes credentials from error messages before logging or raising."""
+        """Removes credentials and sensitive tokens from error messages before logging or raising."""
+        from app.core.logging import redact_sensitive_text
+
         sanitized = text or ""
         if self._api_key and len(self._api_key) > 4:
             sanitized = sanitized.replace(self._api_key, "[REDACTED_API_KEY]")
+        sanitized = redact_sensitive_text(sanitized)
         return sanitized[:240]
 
     def _validate_vector_values(self, vector: List[float], source_label: str = "vector") -> None:
@@ -321,12 +324,17 @@ class NvidiaProvider(BaseLLMProvider):
                 )
 
             if resp.status_code != 200:
+                logger.warning(
+                    "NVIDIA /models health check returned HTTP %s: %s",
+                    resp.status_code,
+                    self._sanitize_error_text(resp.text),
+                )
                 return ProviderHealth(
                     provider=self.provider_name,
                     is_available=False,
                     status=HealthStatus.INVALID_RESPONSE,
                     latency_ms=round(latency_ms, 2),
-                    error_message=f"NVIDIA /models returned HTTP {resp.status_code}: {self._sanitize_error_text(resp.text)}",
+                    error_message=f"NVIDIA /models returned HTTP {resp.status_code}.",
                 )
 
             data = resp.json()

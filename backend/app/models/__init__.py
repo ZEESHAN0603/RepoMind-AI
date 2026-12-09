@@ -16,6 +16,12 @@ from app.models.chat_message import ChatMessage
 from app.models.github_authorized_repository import GitHubAuthorizedRepository
 from app.models.github_connection import GitHubConnection
 from app.models.ingestion_job import RepositoryIngestionJob
+from app.models.operational_state import (
+    GitHubOAuthNonce,
+    GitHubWebhookDelivery,
+    RateLimitBucket,
+    WorkerHeartbeat,
+)
 from app.models.repository import Repository
 from app.models.repository_branch import RepositoryBranch
 from app.models.repository_file import RepositoryFile
@@ -29,6 +35,7 @@ from app.models.version_symbol_change import VersionSymbolChange
 from app.models.version_impact_record import VersionImpactRecord
 from app.models.repository_document import RepositoryDocument, RepositoryDocumentVersion
 from app.models.token import RefreshToken
+from app.models.usage_tracking import StorageCleanupTask, UserUsagePeriod, UserUsageSummary
 from app.models.user import User
 
 __all__ = [
@@ -63,4 +70,11 @@ __all__ = [
     "VersionImpactRecord",
     "RepositoryDocument",
     "RepositoryDocumentVersion",
+    "UserUsageSummary",
+    "UserUsagePeriod",
+    "StorageCleanupTask",
+    "RateLimitBucket",
+    "GitHubOAuthNonce",
+    "GitHubWebhookDelivery",
+    "WorkerHeartbeat",
 ]

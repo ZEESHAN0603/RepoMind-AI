@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
@@ -19,6 +20,7 @@ import { toast } from 'sonner';
 import { ConfidenceBadge } from '@/components/common/ConfidenceBadge';
 import { ErrorState } from '@/components/common/ErrorState';
 import { StatusText } from '@/components/common/StatusText';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Card,
@@ -29,9 +31,30 @@ import {
 } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { getRepositoryRoute } from '@/constants/routes';
+import { apiFetch } from '@/services/api/client';
 import { explorerService, repositoryService } from '@/services';
 import type { RepositoryFileNode } from '@/types';
 import { formatRelativeTime } from '@/utils/formatters';
+
+interface BackendSnapshotItem {
+  id: string;
+  repository_id: string;
+  commit_sha?: string | null;
+  commit_message?: string | null;
+  commit_author?: string | null;
+  commit_timestamp?: string | null;
+  snapshot_tag: string;
+  storage_provider: string;
+  archive_size_bytes: number;
+  file_count: number;
+  status: string;
+  completed_at?: string | null;
+  created_at: string;
+  is_latest: boolean;
+  is_active: boolean;
+  eligible_for_pruning: boolean;
+  retention_reason?: string | null;
+}
 
 function renderFolderPreview(nodes: RepositoryFileNode[], depth = 0) {
   return nodes.slice(0, 6).map((node) => (
@@ -85,6 +108,125 @@ export function RepositoryOverviewPage() {
   const treeQuery = useQuery({
     queryKey: ['file-tree-preview', id],
     queryFn: () => explorerService.getFileTree(id, 2),
+  });
+
+  const snapshotsQuery = useQuery<BackendSnapshotItem[]>({
+    queryKey: ['repository-snapshots', id],
+    queryFn: async () => {
+      const res = await apiFetch(`/repositories/${id}/snapshots`);
+      if (res.status === 403) {
+        throw new Error('Permission denied: you do not have access to repository snapshots.');
+      }
+      if (!res.ok) {
+        throw new Error('Unable to load repository snapshot history.');
+      }
+      return res.json();
+    },
+  });
+
+  const [previewPath, setPreviewPath] = useState('');
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
+  const [previewResult, setPreviewResult] = useState<{
+    path: string;
+    content: string;
+    is_binary: boolean;
+    is_truncated: boolean;
+    line_count: number;
+    snapshot_id: string;
+    commit_sha?: string | null;
+    snapshot_tag: string;
+    notice: string;
+  } | null>(null);
+
+  const selectSnapshotMutation = useMutation({
+    mutationFn: async (snapshotId: string) => {
+      const res = await apiFetch(`/repositories/${id}/snapshots/${snapshotId}/select`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.error?.message || err?.detail || 'Failed to select historical file preview.');
+      }
+      return res.json();
+    },
+    onSuccess: () => {
+      toast.success('Historical file preview selected.');
+      setPreviewResult(null);
+      setPreviewError(null);
+      queryClient.invalidateQueries({ queryKey: ['repository-snapshots', id] });
+    },
+    onError: (err: unknown) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to select historical file preview.');
+    },
+  });
+
+  const selectLatestMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiFetch(`/repositories/${id}/snapshots/select-latest`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.error?.message || err?.detail || 'Failed to return to latest snapshot.');
+      }
+      return res.json();
+    },
+    onSuccess: () => {
+      toast.success('Returned to latest snapshot.');
+      setPreviewResult(null);
+      setPreviewError(null);
+      setPreviewPath('');
+      queryClient.invalidateQueries({ queryKey: ['repository-snapshots', id] });
+    },
+    onError: (err: unknown) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to return to latest snapshot.');
+    },
+  });
+
+  const handlePreviewFile = async (snapshotId: string) => {
+    const trimmed = previewPath.trim();
+    if (!trimmed) {
+      setPreviewError('Enter a repository file path to preview.');
+      return;
+    }
+    setIsLoadingPreview(true);
+    setPreviewError(null);
+    setPreviewResult(null);
+    try {
+      const res = await apiFetch(
+        `/repositories/${id}/snapshots/${snapshotId}/files/content?path=${encodeURIComponent(trimmed)}`
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(err?.error?.message || err?.detail || 'Failed to load historical file preview.');
+      }
+      const data = await res.json();
+      setPreviewResult(data);
+    } catch (err: unknown) {
+      setPreviewError(err instanceof Error ? err.message : 'Failed to load historical file preview.');
+    } finally {
+      setIsLoadingPreview(false);
+    }
+  };
+
+  const pruneDryRunMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiFetch(`/repositories/${id}/snapshots/prune?dry_run=true`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        throw new Error('Failed to evaluate snapshot retention.');
+      }
+      return res.json() as Promise<{ eligible_count: number }>;
+    },
+    onSuccess: (data) => {
+      toast.info(`Retention dry-run: ${data.eligible_count} snapshot(s) eligible for pruning.`);
+      queryClient.invalidateQueries({ queryKey: ['repository-snapshots', id] });
+    },
+    onError: (err: unknown) => {
+      toast.error(err instanceof Error ? err.message : 'Retention preview failed.');
+    },
   });
 
   if (overviewQuery.isError) {
@@ -354,6 +496,164 @@ export function RepositoryOverviewPage() {
           </Card>
 
           <Card>
+            <CardHeader className="flex flex-row items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-base">Snapshot History</CardTitle>
+                <CardDescription>
+                  Immutable snapshots, commit context, and retention eligibility
+                </CardDescription>
+              </div>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => pruneDryRunMutation.mutate()}
+                disabled={pruneDryRunMutation.isPending}
+              >
+                Preview Retention
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-2.5">
+              {snapshotsQuery.isLoading ? (
+                <Skeleton className="h-24 w-full" />
+              ) : snapshotsQuery.isError ? (
+                <p className="text-xs text-destructive">
+                  {snapshotsQuery.error instanceof Error
+                    ? snapshotsQuery.error.message
+                    : 'Unable to load snapshot history.'}
+                </p>
+              ) : !snapshotsQuery.data || snapshotsQuery.data.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No persistent snapshots recorded for this repository yet.
+                </p>
+              ) : (() => {
+                const activeSnap = snapshotsQuery.data.find((s) => s.is_active) ?? null;
+                const isHistoricalPreview = Boolean(activeSnap && !activeSnap.is_latest);
+                return (
+                  <div className="space-y-3">
+                    {isHistoricalPreview && activeSnap && (
+                      <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="space-y-0.5">
+                            <div className="font-semibold text-foreground">
+                              Historical file preview:{' '}
+                              <span className="font-mono">
+                                {activeSnap.commit_sha
+                                  ? activeSnap.commit_sha.slice(0, 7)
+                                  : activeSnap.snapshot_tag}
+                              </span>
+                            </div>
+                            <p className="text-muted-foreground">
+                              Repository intelligence and AI analysis still reflect the latest ingested snapshot.
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => selectLatestMutation.mutate()}
+                            disabled={selectLatestMutation.isPending}
+                          >
+                            Return to latest snapshot
+                          </Button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={previewPath}
+                            onChange={(e) => setPreviewPath(e.target.value)}
+                            placeholder="path/to/file.py"
+                            className="h-8 min-w-[200px] flex-1 rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground"
+                          />
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => handlePreviewFile(activeSnap.id)}
+                            disabled={isLoadingPreview}
+                          >
+                            {isLoadingPreview ? 'Loading...' : 'Preview file'}
+                          </Button>
+                        </div>
+                        {previewError && (
+                          <p className="text-xs text-destructive">{previewError}</p>
+                        )}
+                        {previewResult && (
+                          <div className="space-y-1 rounded border border-border bg-background p-2">
+                            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                              <span className="font-mono">{previewResult.path}</span>
+                              <span>{previewResult.line_count} lines</span>
+                            </div>
+                            <pre className="max-h-56 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-foreground">
+                              {previewResult.is_binary ? '[Binary file]' : previewResult.content}
+                            </pre>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {snapshotsQuery.data.slice(0, 6).map((snap) => (
+                      <div
+                        key={snap.id}
+                        className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/20 p-2.5"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-xs font-medium text-foreground">
+                              {snap.commit_sha ? snap.commit_sha.slice(0, 7) : snap.snapshot_tag}
+                            </span>
+                            <Badge variant="outline" className="text-[10px]">
+                              {snap.status}
+                            </Badge>
+                            {snap.is_latest && (
+                              <Badge variant="outline" className="text-[10px]">
+                                Latest
+                              </Badge>
+                            )}
+                            {snap.is_active && !snap.is_latest && (
+                              <Badge variant="secondary" className="text-[10px]">
+                                Historical file preview
+                              </Badge>
+                            )}
+                            {snap.eligible_for_pruning && (
+                              <Badge variant="destructive" className="text-[10px]">
+                                Prune Eligible
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-foreground truncate">
+                            {snap.commit_message || `${snap.storage_provider} · ${snap.file_count} files`}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {snap.commit_author ? `${snap.commit_author} · ` : ''}
+                            {formatRelativeTime(snap.commit_timestamp || snap.completed_at || snap.created_at)}
+                          </p>
+                        </div>
+                        {snap.status === 'completed' && !snap.is_active && !snap.is_latest && (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={selectSnapshotMutation.isPending}
+                            onClick={() => selectSnapshotMutation.mutate(snap.id)}
+                          >
+                            Preview files
+                          </Button>
+                        )}
+                        {snap.is_latest && isHistoricalPreview && (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={selectLatestMutation.isPending}
+                            onClick={() => selectLatestMutation.mutate()}
+                          >
+                            Use latest
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </CardContent>
+          </Card>
+
+          <Card>
             <CardHeader className="flex flex-row items-center justify-between">
               <div>
                 <CardTitle className="text-base">Recent Commits</CardTitle>
@@ -411,6 +711,164 @@ export function RepositoryOverviewPage() {
                   </div>
                 </div>
               ))}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-base">Snapshot History</CardTitle>
+                <CardDescription>
+                  Immutable snapshots, commit context, and retention eligibility
+                </CardDescription>
+              </div>
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => pruneDryRunMutation.mutate()}
+                disabled={pruneDryRunMutation.isPending}
+              >
+                Preview Retention
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-2.5">
+              {snapshotsQuery.isLoading ? (
+                <Skeleton className="h-24 w-full" />
+              ) : snapshotsQuery.isError ? (
+                <p className="text-xs text-destructive">
+                  {snapshotsQuery.error instanceof Error
+                    ? snapshotsQuery.error.message
+                    : 'Unable to load snapshot history.'}
+                </p>
+              ) : !snapshotsQuery.data || snapshotsQuery.data.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  No persistent snapshots recorded for this repository yet.
+                </p>
+              ) : (() => {
+                const activeSnap = snapshotsQuery.data.find((s) => s.is_active) ?? null;
+                const isHistoricalPreview = Boolean(activeSnap && !activeSnap.is_latest);
+                return (
+                  <div className="space-y-3">
+                    {isHistoricalPreview && activeSnap && (
+                      <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="space-y-0.5">
+                            <div className="font-semibold text-foreground">
+                              Historical file preview:{' '}
+                              <span className="font-mono">
+                                {activeSnap.commit_sha
+                                  ? activeSnap.commit_sha.slice(0, 7)
+                                  : activeSnap.snapshot_tag}
+                              </span>
+                            </div>
+                            <p className="text-muted-foreground">
+                              Repository intelligence and AI analysis still reflect the latest ingested snapshot.
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => selectLatestMutation.mutate()}
+                            disabled={selectLatestMutation.isPending}
+                          >
+                            Return to latest snapshot
+                          </Button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={previewPath}
+                            onChange={(e) => setPreviewPath(e.target.value)}
+                            placeholder="path/to/file.py"
+                            className="h-8 min-w-[200px] flex-1 rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground"
+                          />
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => handlePreviewFile(activeSnap.id)}
+                            disabled={isLoadingPreview}
+                          >
+                            {isLoadingPreview ? 'Loading...' : 'Preview file'}
+                          </Button>
+                        </div>
+                        {previewError && (
+                          <p className="text-xs text-destructive">{previewError}</p>
+                        )}
+                        {previewResult && (
+                          <div className="space-y-1 rounded border border-border bg-background p-2">
+                            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                              <span className="font-mono">{previewResult.path}</span>
+                              <span>{previewResult.line_count} lines</span>
+                            </div>
+                            <pre className="max-h-56 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-foreground">
+                              {previewResult.is_binary ? '[Binary file]' : previewResult.content}
+                            </pre>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {snapshotsQuery.data.slice(0, 6).map((snap) => (
+                      <div
+                        key={snap.id}
+                        className="flex items-center justify-between gap-3 rounded-md border border-border bg-muted/20 p-2.5"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-xs font-medium text-foreground">
+                              {snap.commit_sha ? snap.commit_sha.slice(0, 7) : snap.snapshot_tag}
+                            </span>
+                            <Badge variant="outline" className="text-[10px]">
+                              {snap.status}
+                            </Badge>
+                            {snap.is_latest && (
+                              <Badge variant="outline" className="text-[10px]">
+                                Latest
+                              </Badge>
+                            )}
+                            {snap.is_active && !snap.is_latest && (
+                              <Badge variant="secondary" className="text-[10px]">
+                                Historical file preview
+                              </Badge>
+                            )}
+                            {snap.eligible_for_pruning && (
+                              <Badge variant="destructive" className="text-[10px]">
+                                Prune Eligible
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-foreground truncate">
+                            {snap.commit_message || `${snap.storage_provider} · ${snap.file_count} files`}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {snap.commit_author ? `${snap.commit_author} · ` : ''}
+                            {formatRelativeTime(snap.commit_timestamp || snap.completed_at || snap.created_at)}
+                          </p>
+                        </div>
+                        {snap.status === 'completed' && !snap.is_active && !snap.is_latest && (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={selectSnapshotMutation.isPending}
+                            onClick={() => selectSnapshotMutation.mutate(snap.id)}
+                          >
+                            Preview files
+                          </Button>
+                        )}
+                        {snap.is_latest && isHistoricalPreview && (
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={selectLatestMutation.isPending}
+                            onClick={() => selectLatestMutation.mutate()}
+                          >
+                            Use latest
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
             </CardContent>
           </Card>
 

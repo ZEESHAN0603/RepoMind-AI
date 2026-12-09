@@ -1,8 +1,10 @@
+import hmac
 from typing import Optional
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.exceptions import UnauthorizedException
 from app.core.security import decode_token
 from app.db.session import get_db
@@ -41,4 +43,20 @@ async def get_current_user(
         raise UnauthorizedException("Inactive user account")
 
     return user
+
+
+async def require_ops_token(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+) -> None:
+    """Validates the internal operations bearer token using constant-time comparison."""
+    expected = (settings.OPS_HEALTH_TOKEN or "").strip()
+    if not expected:
+        raise UnauthorizedException("Internal operations authentication is not configured")
+
+    if not credentials or not credentials.credentials:
+        raise UnauthorizedException("Operations authentication credentials were not provided")
+
+    provided = credentials.credentials.strip()
+    if not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+        raise UnauthorizedException("Invalid operations authentication credentials")
 

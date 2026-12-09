@@ -55,6 +55,9 @@ from app.services.discovery_service import DiscoveryService
 from app.services.github_app_service import GitHubAppService
 from app.services.github_service import GitHubService
 from app.services.ingestion_service import IngestionService
+from app.services.rate_limit_service import authenticated_rate_limit_dependency
+from app.services.snapshot_history_service import SnapshotHistoryService
+from app.services.usage_service import QuotaUsageService
 from app.services.workspace_service import WorkspaceService
 from app.services.zip_service import ZipService
 
@@ -120,7 +123,14 @@ async def list_repositories(
 async def create_repository(
     payload: RepositoryCreate,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="repository_ingest",
+            limit_attr="RATE_LIMIT_INGEST_PER_WINDOW",
+            default_limit=20,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> RepositoryResponse:
     repo_repository = RepositoryRepository(db)
@@ -136,35 +146,48 @@ async def create_repository(
     if existing:
         raise ConflictException(f"Repository '{owner}/{repo_name}' is already connected.")
 
-    # Determine branch and visibility
-    branch = payload.branch or payload.default_branch or "main"
-    source_type = payload.source_type or "github_public"
-    visibility = "private" if (payload.is_private or source_type == "github_private") else "public"
+    # Enforce per-user repository & ingestion quotas under per-user lock
+    async with QuotaUsageService.get_user_lock(current_user.id):
+        await QuotaUsageService.check_repository_creation_quota(db, current_user.id)
+        await QuotaUsageService.check_ingestion_and_concurrency_quota(db, current_user.id)
 
-    new_repo = Repository(
-        owner_id=current_user.id,
-        name=repo_name,
-        owner=owner,
-        repository_url=canonical_url,
-        source_type=source_type,
-        default_branch=branch,
-        visibility=visibility,
-        status="connected",
-        description=payload.description,
-    )
-    saved_repo = await repo_repository.create(new_repo)
+        # Determine branch and visibility
+        branch = payload.branch or payload.default_branch or "main"
+        source_type = payload.source_type or "github_public"
+        visibility = "private" if (payload.is_private or source_type == "github_private") else "public"
 
-    # Create ingestion job
-    job = await ingestion_service.create_job(db, saved_repo.id, "Queued for GitHub acquisition")
-    await db.commit()
+        new_repo = Repository(
+            owner_id=current_user.id,
+            name=repo_name,
+            owner=owner,
+            repository_url=canonical_url,
+            source_type=source_type,
+            default_branch=branch,
+            visibility=visibility,
+            status="connected",
+            description=payload.description,
+        )
+        saved_repo = await repo_repository.create(new_repo)
+        await QuotaUsageService.record_repository_created(db, current_user.id)
 
-    # Launch background ingestion pipeline
-    background_tasks.add_task(
-        ingestion_service.run_pipeline,
-        repository_id=saved_repo.id,
-        job_id=job.id,
-        user_id=current_user.id,
-    )
+        # Create durable ingestion job
+        job = await ingestion_service.create_job(
+            db,
+            saved_repo.id,
+            "Pending GitHub acquisition",
+            user_id=current_user.id,
+            operation_type="ingest",
+        )
+        await db.commit()
+
+    # Launch inline fallback only when enabled (dedicated Render worker polls DB otherwise)
+    if settings.INGESTION_INLINE_FALLBACK:
+        background_tasks.add_task(
+            ingestion_service.run_pipeline,
+            repository_id=saved_repo.id,
+            job_id=job.id,
+            user_id=current_user.id,
+        )
 
     return _serialize_repository(saved_repo)
 
@@ -181,7 +204,14 @@ async def upload_repository_zip(
     file: UploadFile = File(...),
     name: Optional[str] = Form(None),
     description: Optional[str] = Form(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="repository_ingest",
+            limit_attr="RATE_LIMIT_INGEST_PER_WINDOW",
+            default_limit=20,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> RepositoryResponse:
     if not file.filename or not file.filename.lower().endswith(".zip"):
@@ -219,34 +249,57 @@ async def upload_repository_zip(
         workspace_service.cleanup_temp_dir(temp_dir)
         raise BadRequestException(f"Invalid ZIP archive: {e}")
 
+    try:
+        QuotaUsageService.check_repository_size_quota(total_bytes)
+    except Exception:
+        workspace_service.cleanup_temp_dir(temp_dir)
+        raise
+
     # Derive repository name
     repo_name = name or Path(file.filename).stem or f"archive_{uuid.uuid4().hex[:8]}"
 
     repo_repository = RepositoryRepository(db)
-    new_repo = Repository(
-        owner_id=current_user.id,
-        name=repo_name,
-        owner=current_user.full_name or "local",
-        repository_url=f"local://zip/{file.filename}",
-        source_type="zip_upload",
-        default_branch="main",
-        visibility="private",
-        status="pending",
-        description=description or f"Uploaded archive {file.filename}",
-    )
-    saved_repo = await repo_repository.create(new_repo)
+    try:
+        async with QuotaUsageService.get_user_lock(current_user.id):
+            await QuotaUsageService.check_repository_creation_quota(db, current_user.id)
+            await QuotaUsageService.check_ingestion_and_concurrency_quota(db, current_user.id)
 
-    job = await ingestion_service.create_job(db, saved_repo.id, "Queued for archive extraction")
-    await db.commit()
+            new_repo = Repository(
+                owner_id=current_user.id,
+                name=repo_name,
+                owner=current_user.full_name or "local",
+                repository_url=f"local://zip/{file.filename}",
+                source_type="zip_upload",
+                default_branch="main",
+                visibility="private",
+                status="pending",
+                description=description or f"Uploaded archive {file.filename}",
+            )
+            saved_repo = await repo_repository.create(new_repo)
+            await QuotaUsageService.record_repository_created(db, current_user.id)
 
-    # Launch background ingestion pipeline
-    background_tasks.add_task(
-        ingestion_service.run_pipeline,
-        repository_id=saved_repo.id,
-        job_id=job.id,
-        user_id=current_user.id,
-        zip_file_path=temp_file_path,
-    )
+            job = await ingestion_service.create_job(
+                db,
+                saved_repo.id,
+                "Pending archive extraction",
+                user_id=current_user.id,
+                operation_type="ingest",
+                zip_file_path=str(temp_file_path),
+            )
+            await db.commit()
+    except Exception:
+        workspace_service.cleanup_temp_dir(temp_dir)
+        raise
+
+    # Launch inline fallback only when enabled (dedicated Render worker polls DB otherwise)
+    if settings.INGESTION_INLINE_FALLBACK:
+        background_tasks.add_task(
+            ingestion_service.run_pipeline,
+            repository_id=saved_repo.id,
+            job_id=job.id,
+            user_id=current_user.id,
+            zip_file_path=temp_file_path,
+        )
 
     return _serialize_repository(saved_repo)
 
@@ -317,38 +370,16 @@ async def delete_repository(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
-    repo_repository = RepositoryRepository(db)
-    repo = await repo_repository.get_by_id(repository_id)
-    if not repo:
-        raise NotFoundException("Repository not found")
-    if repo.owner_id != current_user.id:
-        raise ForbiddenException("You do not have access to this repository")
-
-    # Delete B2 snapshot objects if configured (before DB cascade deletes snapshot rows)
-    snap_res = await db.execute(
-        select(RepositorySnapshot).where(
-            RepositorySnapshot.repository_id == repository_id,
-            RepositorySnapshot.owner_id == current_user.id,
-        )
+    result = await QuotaUsageService.safe_delete_repository(
+        db,
+        current_user.id,
+        repository_id,
+        workspace_service,
     )
-    for snap in snap_res.scalars().all():
-        if workspace_service.object_storage.is_configured:
-            try:
-                workspace_service.object_storage.validate_object_key(
-                    snap.object_key,
-                    expected_user_id=current_user.id,
-                    expected_repository_id=repository_id,
-                )
-                await workspace_service.object_storage.delete_object(snap.object_key)
-            except Exception as exc:
-                logger.warning("Failed to delete B2 snapshot %s: %s", snap.object_key, exc)
-
-    # Delete database records (cascades to files, jobs, branches, languages, manifests, snapshots)
-    await repo_repository.delete(repo)
-
-    # Safely clean up workspace files on disk
-    workspace_service.delete_repository_workspace(current_user.id, repository_id)
-
+    if result.get("partial_storage_failure"):
+        return MessageResponse(
+            message="Repository deleted; remote storage cleanup partially failed and was queued for retry"
+        )
     return MessageResponse(message="Repository successfully deleted")
 
 
@@ -361,7 +392,14 @@ async def delete_repository(
 async def sync_repository(
     repository_id: str,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="repository_sync",
+            limit_attr="RATE_LIMIT_INGEST_PER_WINDOW",
+            default_limit=20,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> IngestionJobResponse:
     repo_repository = RepositoryRepository(db)
@@ -374,15 +412,25 @@ async def sync_repository(
     if repo.source_type == "zip_upload":
         raise BadRequestException("ZIP-uploaded repositories cannot be re-synced from remote. Please upload a new archive.")
 
-    job = await ingestion_service.create_job(db, repo.id, "Re-sync requested")
-    await db.commit()
+    async with QuotaUsageService.get_user_lock(current_user.id):
+        await QuotaUsageService.check_ingestion_and_concurrency_quota(db, current_user.id)
+        job = await ingestion_service.create_job(
+            db,
+            repo.id,
+            "Re-sync requested",
+            user_id=current_user.id,
+            operation_type="sync",
+            raise_on_duplicate=True,
+        )
+        await db.commit()
 
-    background_tasks.add_task(
-        ingestion_service.run_pipeline,
-        repository_id=repo.id,
-        job_id=job.id,
-        user_id=current_user.id,
-    )
+    if settings.INGESTION_INLINE_FALLBACK:
+        background_tasks.add_task(
+            ingestion_service.run_pipeline,
+            repository_id=repo.id,
+            job_id=job.id,
+            user_id=current_user.id,
+        )
 
     return IngestionJobResponse.model_validate(job)
 
@@ -604,6 +652,7 @@ async def get_repository_file_content(
             .order_by(RepositorySnapshot.completed_at.desc(), RepositorySnapshot.created_at.desc())
         )
         snaps = list((await db.execute(snap_query)).scalars().all())
+        # Always hydrate main workspace from latest completed snapshot (never historical preview)
         preferred_snap = next(
             (s for s in snaps if repo.current_commit_sha and s.commit_sha == repo.current_commit_sha),
             snaps[0] if snaps else None,
@@ -824,7 +873,14 @@ async def get_repository_overview(
 )
 async def refresh_repository_languages(
     repository_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="repository_languages_refresh",
+            limit_attr="RATE_LIMIT_ANALYSIS_PER_WINDOW",
+            default_limit=60,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> List[RepositoryLanguageResponse]:
     repo_repository = RepositoryRepository(db)
@@ -868,27 +924,119 @@ async def refresh_repository_languages(
     "/{repository_id}/snapshots",
     response_model=List[RepositorySnapshotResponse],
     summary="List repository storage snapshots",
-    description="Returns persistent snapshot metadata, B2 object references, checksums, and storage usage for the repository.",
+    description="Returns persistent snapshot metadata, commit metadata, retention status, and storage usage for the repository.",
 )
 async def list_repository_snapshots(
     repository_id: str,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> List[RepositorySnapshotResponse]:
-    repo_repository = RepositoryRepository(db)
-    repo = await repo_repository.get_by_id(repository_id)
-    if not repo:
-        raise NotFoundException("Repository not found")
-    if repo.owner_id != current_user.id:
-        raise ForbiddenException("You do not have access to this repository")
+    items = await SnapshotHistoryService.list_snapshots(db, current_user.id, repository_id)
+    return [RepositorySnapshotResponse.model_validate(item) for item in items]
 
-    res = await db.execute(
-        select(RepositorySnapshot)
-        .where(
-            RepositorySnapshot.repository_id == repository_id,
-            RepositorySnapshot.owner_id == current_user.id,
-        )
-        .order_by(RepositorySnapshot.created_at.desc())
+
+@router.get(
+    "/{repository_id}/snapshots/{snapshot_id}",
+    response_model=RepositorySnapshotResponse,
+    summary="Get repository snapshot detail",
+    description="Returns metadata and retention status for a single repository snapshot.",
+)
+async def get_repository_snapshot_detail(
+    repository_id: str,
+    snapshot_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> RepositorySnapshotResponse:
+    item = await SnapshotHistoryService.get_snapshot_detail(
+        db, current_user.id, repository_id, snapshot_id
     )
-    snaps = list(res.scalars().all())
-    return [RepositorySnapshotResponse.model_validate(s) for s in snaps]
+    return RepositorySnapshotResponse.model_validate(item)
+
+
+@router.post(
+    "/{repository_id}/snapshots/{snapshot_id}/select",
+    response_model=RepositorySnapshotResponse,
+    summary="Select historical snapshot for file preview",
+    description="Selects a historical completed snapshot as a read-only file-preview context in an isolated preview directory without modifying latest ingestion or derived intelligence.",
+)
+async def select_repository_snapshot(
+    repository_id: str,
+    snapshot_id: str,
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="snapshot_select",
+            limit_attr="RATE_LIMIT_ANALYSIS_PER_WINDOW",
+            default_limit=60,
+            fail_open=False,
+        )
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> RepositorySnapshotResponse:
+    item = await SnapshotHistoryService.select_active_snapshot(
+        db, current_user.id, repository_id, snapshot_id, workspace_service
+    )
+    return RepositorySnapshotResponse.model_validate(item)
+
+
+@router.post(
+    "/{repository_id}/snapshots/select-latest",
+    summary="Return to latest snapshot preview context",
+    description="Clears historical file-preview selection and returns to the latest ingested snapshot.",
+)
+async def clear_repository_snapshot_preview(
+    repository_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await SnapshotHistoryService.clear_active_snapshot_preview(
+        db, current_user.id, repository_id
+    )
+
+
+@router.get(
+    "/{repository_id}/snapshots/{snapshot_id}/files/content",
+    summary="Preview file content from a historical snapshot",
+    description="Retrieves file content exclusively from the selected historical snapshot's isolated preview workspace. Never falls back to the latest workspace.",
+)
+async def get_historical_snapshot_file_content(
+    repository_id: str,
+    snapshot_id: str,
+    path: str = Query(..., description="Relative file path within the historical snapshot"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await SnapshotHistoryService.get_historical_snapshot_file_content(
+        db,
+        current_user.id,
+        repository_id,
+        snapshot_id,
+        path,
+        workspace_service,
+    )
+
+
+@router.post(
+    "/{repository_id}/snapshots/prune",
+    summary="Evaluate or prune expired repository snapshots",
+    description="Applies retention policy (dry_run=true by default) while protecting the latest, active, and in-flight snapshots.",
+)
+async def prune_repository_snapshots(
+    repository_id: str,
+    dry_run: bool = Query(True, description="Preview eligible snapshots without deleting"),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="snapshot_prune",
+            limit_attr="RATE_LIMIT_ANALYSIS_PER_WINDOW",
+            default_limit=60,
+            fail_open=False,
+        )
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await SnapshotHistoryService.prune_snapshots(
+        db,
+        current_user.id,
+        repository_id,
+        workspace_service,
+        dry_run=dry_run,
+    )

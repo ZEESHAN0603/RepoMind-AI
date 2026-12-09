@@ -53,6 +53,7 @@ class Repository(Base, TimestampMixin):
     source_type: Mapped[str] = mapped_column(String(50), default="github_public", nullable=False)
     default_branch: Mapped[str] = mapped_column(String(100), default="main", nullable=False)
     current_commit_sha: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    active_snapshot_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     visibility: Mapped[str] = mapped_column(String(20), default="public", nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="connected", nullable=False)
     description: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)

@@ -1,57 +1,64 @@
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.dependencies import require_ops_token
 from app.api.v1.router import api_v1_router
 from app.core.config import settings
 from app.core.error_handlers import register_exception_handlers
 from app.core.limiter import limiter
-from app.core.logging import logger, setup_logging
+from app.core.logging import logger, redact_sensitive_text, setup_logging
 from app.core.middleware import RequestCorrelationMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 import app.models  # Ensure all models are registered on Base.metadata
 from app.db.base import Base
-from app.db.session import async_session_maker, check_db_health, engine
+from app.db.session import async_session_maker, check_db_health, engine, get_db
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application startup and shutdown lifecycle management."""
-    setup_logging(settings.LOG_LEVEL)
+    setup_logging(
+        settings.LOG_LEVEL,
+        log_format=settings.LOG_FORMAT,
+        service_name=settings.LOG_SERVICE_NAME,
+    )
     logger.info(f"Starting {settings.APP_NAME} v{settings.APP_VERSION} ({settings.APP_ENV})")
 
     # Verify or initialize database schema
     try:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+        is_production = (settings.APP_ENV or "").strip().lower() == "production"
+        if is_production:
+            logger.info(
+                "Production environment detected: skipping Base.metadata.create_all; relying on Alembic migrations."
+            )
+        else:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
         db_connected = await check_db_health()
         if db_connected:
             logger.info("Database connectivity established successfully.")
             # Recover orphaned/interrupted ingestion jobs from previous server restarts
             try:
-                from sqlalchemy import select
-                from app.models.ingestion_job import RepositoryIngestionJob
-                from app.models.repository import Repository
-                active_statuses = ["queued", "cloning", "extracting", "discovering", "analyzing", "processing"]
+                from app.repositories.ingestion_job_repository import IngestionJobRepository
+
                 async with async_session_maker() as session:
-                    res = await session.execute(
-                        select(RepositoryIngestionJob).where(RepositoryIngestionJob.status.in_(active_statuses))
+                    job_repo = IngestionJobRepository(session)
+                    rec_stats = await job_repo.recover_interrupted_jobs(
+                        stale_after_seconds=settings.INGESTION_STALE_JOB_TIMEOUT_SECONDS,
+                        include_all_in_flight=True,
                     )
-                    interrupted_jobs = res.scalars().all()
-                    if interrupted_jobs:
-                        for j in interrupted_jobs:
-                            j.status = "failed"
-                            j.current_stage = "Interrupted by server restart"
-                            j.error_message = "Ingestion was interrupted due to server restart or deployment"
-                            repo = await session.get(Repository, j.repository_id)
-                            if repo and repo.status == "ingesting":
-                                repo.status = "failed"
-                        await session.commit()
-                        logger.info("Cleaned up %d interrupted ingestion job(s) from previous run.", len(interrupted_jobs))
+                    if rec_stats["requeued"] or rec_stats["failed"]:
+                        logger.info(
+                            "Recovered interrupted ingestion jobs on startup: requeued=%d, failed=%d",
+                            rec_stats["requeued"],
+                            rec_stats["failed"],
+                        )
             except Exception as cleanup_ex:
                 logger.warning("Could not execute orphaned job cleanup during startup: %s", cleanup_ex)
         else:
@@ -145,3 +152,34 @@ async def health() -> HealthResponse:
         app=settings.APP_NAME,
         version=settings.APP_VERSION,
     )
+
+
+@app.get(
+    "/health/worker",
+    summary="Durable Ingestion Queue Status",
+    description="Returns queue depth and durable ingestion job status counts.",
+    tags=["Health"],
+    dependencies=[Depends(require_ops_token)],
+)
+async def worker_queue_health(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    from app.repositories.ingestion_job_repository import IngestionJobRepository
+
+    try:
+        stats = await IngestionJobRepository(db).get_queue_stats()
+    except Exception as exc:
+        logger.warning("Root worker health endpoint failed: %s", redact_sensitive_text(str(exc)))
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {
+            "status": "degraded",
+            "inline_fallback_enabled": settings.INGESTION_INLINE_FALLBACK,
+            "queue": {},
+            "error": "Worker queue status unavailable",
+        }
+    return {
+        "status": "healthy",
+        "inline_fallback_enabled": settings.INGESTION_INLINE_FALLBACK,
+        "queue": stats,
+    }

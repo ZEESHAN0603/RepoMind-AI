@@ -96,6 +96,47 @@ interface GitHubStatus {
   app_config_error?: string | null;
 }
 
+interface BackendUsageSummary {
+  user_id: string;
+  period_month: string;
+  limits: {
+    max_repositories: number;
+    max_repository_size_bytes: number;
+    max_snapshot_size_bytes: number;
+    max_monthly_ingestions: number;
+    max_storage_bytes: number;
+    max_concurrent_jobs: number;
+  };
+  usage: {
+    repository_count: number;
+    snapshot_count: number;
+    stored_bytes: number;
+    ingestion_operations: number;
+    successful_ingestions: number;
+    failed_ingestions: number;
+    active_jobs: number;
+  };
+  remaining: {
+    repositories: number;
+    storage_bytes: number;
+    monthly_ingestions: number;
+    concurrent_jobs: number;
+  };
+  last_reconciled_at?: string | null;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
 function getInitials(fullName: string): string {
   const parts = fullName.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "RM";
@@ -153,6 +194,17 @@ export function SettingsPage() {
             err?.error?.message ||
             "Unable to verify GitHub connection status.",
         );
+      }
+      return res.json();
+    },
+  });
+
+  const usageQuery = useQuery<BackendUsageSummary>({
+    queryKey: ["user-usage-summary"],
+    queryFn: async () => {
+      const res = await apiFetch("/users/me/usage");
+      if (!res.ok) {
+        throw new Error("Unable to load usage summary");
       }
       return res.json();
     },
@@ -925,6 +977,80 @@ export function SettingsPage() {
                   </div>
                 </div>
               )}
+            </CardContent>
+          </Card>
+
+          {/* Quota & Usage Summary */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <FolderGit2 className="size-4 text-primary" />
+                Quota &amp; Usage Summary
+              </CardTitle>
+              <CardDescription>
+                Live repository, storage, and monthly ingestion usage for{" "}
+                {usageQuery.data?.period_month || "current period"}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {usageQuery.isLoading ? (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Loader2 className="size-3.5 animate-spin" />
+                  Loading usage summary...
+                </div>
+              ) : usageQuery.data ? (
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-lg border border-border bg-muted/20 p-3">
+                    <p className="text-xs text-muted-foreground">Repositories</p>
+                    <p className="mt-1 text-sm font-semibold text-foreground">
+                      {usageQuery.data.usage.repository_count} /{" "}
+                      {usageQuery.data.limits.max_repositories}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      Remaining: {usageQuery.data.remaining.repositories}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-muted/20 p-3">
+                    <p className="text-xs text-muted-foreground">Storage</p>
+                    <p className="mt-1 text-sm font-semibold text-foreground">
+                      {formatBytes(usageQuery.data.usage.stored_bytes)} /{" "}
+                      {formatBytes(usageQuery.data.limits.max_storage_bytes)}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      Remaining:{" "}
+                      {formatBytes(usageQuery.data.remaining.storage_bytes)}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-border bg-muted/20 p-3">
+                    <p className="text-xs text-muted-foreground">
+                      Monthly Ingestions
+                    </p>
+                    <p className="mt-1 text-sm font-semibold text-foreground">
+                      {usageQuery.data.usage.ingestion_operations} /{" "}
+                      {usageQuery.data.limits.max_monthly_ingestions}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">
+                      Remaining:{" "}
+                      {usageQuery.data.remaining.monthly_ingestions} (
+                      {usageQuery.data.usage.successful_ingestions} ok,{" "}
+                      {usageQuery.data.usage.failed_ingestions} failed)
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Usage summary is unavailable right now.
+                </p>
+              )}
+              {usageQuery.data &&
+                (usageQuery.data.remaining.repositories === 0 ||
+                  usageQuery.data.remaining.storage_bytes === 0 ||
+                  usageQuery.data.remaining.monthly_ingestions === 0) && (
+                  <p className="text-xs text-destructive">
+                    One or more account quotas have been reached. Delete unused
+                    repositories or wait for the next monthly period.
+                  </p>
+                )}
             </CardContent>
           </Card>
 

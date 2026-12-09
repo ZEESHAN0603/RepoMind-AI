@@ -1,5 +1,4 @@
 import json
-import secrets
 from typing import Any, Dict, Optional
 from urllib.parse import urlencode
 
@@ -29,6 +28,10 @@ from app.schemas.repository import (
 from app.schemas.token import MessageResponse
 from app.services.github_app_service import GitHubAppService
 from app.services.github_service import GitHubService
+from app.services.rate_limit_service import (
+    authenticated_rate_limit_dependency,
+    rate_limit_dependency,
+)
 
 router = APIRouter()
 optional_bearer = HTTPBearer(auto_error=False)
@@ -121,7 +124,7 @@ async def get_github_connect_url(
         install_url = GitHubAppService.get_installation_url(state)
         return GitHubConnectUrlResponse(authorization_url=install_url, mode="github_app")
 
-    state = f"{current_user.id}:{secrets.token_urlsafe(16)}"
+    state = GitHubAppService.create_oauth_state(current_user.id)
     auth_url = GitHubService.get_oauth_authorization_url(state)
     return GitHubConnectUrlResponse(authorization_url=auth_url, mode="oauth")
 
@@ -134,20 +137,35 @@ async def get_github_connect_url(
 )
 async def complete_github_app_callback(
     payload: GitHubAppCallbackRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="github_callback",
+            limit_attr="RATE_LIMIT_GITHUB_PER_WINDOW",
+            default_limit=30,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> GitHubStatusResponse:
+    state_payload: Optional[Dict[str, Any]] = None
     if payload.state:
-        GitHubAppService.verify_install_state(payload.state, current_user.id)
+        state_payload = GitHubAppService.verify_install_state(
+            payload.state,
+            current_user.id,
+            installation_id=payload.installation_id,
+        )
+        if await GitHubAppService.is_state_nonce_used_db(db, state_payload["nonce"]):
+            raise ForbiddenException("GitHub state token has already been used.")
     else:
         # GitHub omits state on setup_action=update redirects from Manage Installation;
-        # only allow state-less update if the installation_id already belongs to current_user.
+        # only allow state-less update if the active installation_id already belongs to current_user.
         conn_repo = GitHubConnectionRepository(db)
         existing_conn = await conn_repo.get_by_user_id(current_user.id)
         if (
             payload.setup_action != "update"
             or not existing_conn
             or existing_conn.auth_type != "github_app"
+            or existing_conn.connection_status in ("revoked", "suspended", "disconnected")
             or existing_conn.installation_id != str(payload.installation_id)
         ):
             raise BadRequestException(
@@ -159,6 +177,8 @@ async def complete_github_app_callback(
         user_id=current_user.id,
         installation_id=payload.installation_id,
     )
+    if state_payload is not None:
+        await GitHubAppService.consume_state_nonce_db(db, state_payload)
     return await _build_status_response(db, current_user.id, conn)
 
 
@@ -169,7 +189,14 @@ async def complete_github_app_callback(
     description="Refreshes installation metadata, token, and authorized repository list from GitHub.",
 )
 async def sync_github_installation(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="github_sync",
+            limit_attr="RATE_LIMIT_GITHUB_PER_WINDOW",
+            default_limit=30,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> GitHubStatusResponse:
     conn_repo = GitHubConnectionRepository(db)
@@ -203,7 +230,14 @@ async def sync_github_installation(
 )
 async def connect_github_token(
     payload: GitHubTokenConnectRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="github_token_connect",
+            limit_attr="RATE_LIMIT_GITHUB_PER_WINDOW",
+            default_limit=30,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> GitHubStatusResponse:
     token = payload.access_token.strip()
@@ -231,6 +265,17 @@ async def connect_github_token(
     "/callback",
     summary="GitHub App or OAuth callback",
     description="Handles GitHub App installation redirects or legacy OAuth code exchange.",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                scope="github_callback_ip",
+                limit_attr="RATE_LIMIT_GITHUB_PER_WINDOW",
+                default_limit=30,
+                fail_open=False,
+                ip_only=True,
+            )
+        )
+    ],
 )
 async def github_oauth_callback(
     code: Optional[str] = Query(None),
@@ -254,8 +299,8 @@ async def github_oauth_callback(
     if not code or not state:
         raise BadRequestException("Missing OAuth code or state parameter")
 
-    if not state.startswith(f"{current_user.id}:"):
-        raise BadRequestException("Invalid or forged OAuth state parameter")
+    oauth_payload = GitHubAppService.verify_oauth_state(state, current_user.id, consume=False)
+    await GitHubAppService.consume_state_nonce_db(db, oauth_payload)
 
     token_data = await GitHubService.exchange_oauth_code(code)
     access_token = token_data.get("access_token")
@@ -339,7 +384,7 @@ async def github_app_webhook(
     if not GitHubAppService.verify_webhook_signature(body, x_hub_signature_256):
         raise ForbiddenException("Invalid GitHub webhook signature.")
 
-    if GitHubAppService.is_duplicate_webhook_delivery(x_github_delivery):
+    if await GitHubAppService.record_webhook_delivery(db, x_github_delivery, event_type=x_github_event):
         return {"status": "duplicate", "delivery_id": x_github_delivery}
 
     try:

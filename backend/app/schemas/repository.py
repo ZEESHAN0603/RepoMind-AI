@@ -101,6 +101,7 @@ class RepositoryResponse(BaseModel):
     source_type: str
     default_branch: str
     current_commit_sha: Optional[str] = None
+    active_snapshot_id: Optional[str] = None
     visibility: str
     status: str
     description: Optional[str] = None
@@ -159,6 +160,8 @@ class RepositoryFileContentResponse(BaseModel):
     symbols: List[FileContentSymbolItem] = []
     imports: List[str] = []
     related_files: List[str] = []
+    snapshot_context: str = "latest"
+    analysis_context: str = "latest"
 
 
 class RepositoryOverviewResponse(BaseModel):
@@ -176,6 +179,9 @@ class RepositorySnapshotResponse(BaseModel):
     id: str
     repository_id: str
     commit_sha: Optional[str] = None
+    commit_message: Optional[str] = None
+    commit_author: Optional[str] = None
+    commit_timestamp: Optional[datetime] = None
     snapshot_tag: str
     storage_provider: str
     bucket_name: Optional[str] = None
@@ -189,6 +195,10 @@ class RepositorySnapshotResponse(BaseModel):
     error_message: Optional[str] = None
     completed_at: Optional[datetime] = None
     created_at: datetime
+    is_latest: bool = False
+    is_active: bool = False
+    eligible_for_pruning: bool = False
+    retention_reason: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

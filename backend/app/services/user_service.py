@@ -4,6 +4,8 @@ from app.core.exceptions import ConflictException, NotFoundException
 from app.models.user import User
 from app.repositories.user_repository import UserRepository
 from app.schemas.user import UserResponse, UserUpdate
+from app.services.usage_service import QuotaUsageService
+from app.services.workspace_service import WorkspaceService
 
 
 class UserService:
@@ -34,6 +36,10 @@ class UserService:
         updated_user = await self.user_repo.update(user)
         return UserResponse.model_validate(updated_user)
 
-    async def delete_account(self, user: User) -> None:
-        await self.user_repo.delete(user)
+    async def delete_account(self, user: User) -> dict:
+        return await QuotaUsageService.safe_delete_user_account(
+            self.session,
+            user,
+            WorkspaceService(),
+        )
 

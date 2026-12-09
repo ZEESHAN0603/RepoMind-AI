@@ -35,6 +35,9 @@ class RepositorySnapshot(Base, TimestampMixin):
         index=True,
     )
     commit_sha: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    commit_message: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    commit_author: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
+    commit_timestamp: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     snapshot_tag: Mapped[str] = mapped_column(String(120), nullable=False)
     storage_provider: Mapped[str] = mapped_column(String(30), default="backblaze_b2", nullable=False)
     bucket_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
@@ -47,6 +50,7 @@ class RepositorySnapshot(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(30), default="uploading", nullable=False)
     error_message: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     manifest_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    file_hashes_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Relationships

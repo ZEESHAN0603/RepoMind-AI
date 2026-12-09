@@ -2,12 +2,12 @@ from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_current_user
-from app.core.limiter import limiter
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.token import MessageResponse, RefreshTokenRequest, Token
 from app.schemas.user import UserLogin, UserRegister, UserResponse
 from app.services.auth_service import AuthService
+from app.services.rate_limit_service import rate_limit_dependency
 
 router = APIRouter()
 
@@ -18,8 +18,18 @@ router = APIRouter()
     status_code=status.HTTP_201_CREATED,
     summary="Register new user account",
     description="Registers a new user with Argon2 password hashing and unique email validation.",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                scope="auth_register",
+                limit_attr="RATE_LIMIT_AUTH_PER_WINDOW",
+                default_limit=30,
+                fail_open=False,
+                ip_only=True,
+            )
+        )
+    ],
 )
-@limiter.limit("15/minute")
 async def register(
     request: Request,
     payload: UserRegister,
@@ -34,8 +44,18 @@ async def register(
     response_model=Token,
     summary="Authenticate user",
     description="Verifies user credentials and returns JWT access and refresh tokens.",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                scope="auth_login",
+                limit_attr="RATE_LIMIT_AUTH_PER_WINDOW",
+                default_limit=30,
+                fail_open=False,
+                ip_only=True,
+            )
+        )
+    ],
 )
-@limiter.limit("15/minute")
 async def login(
     request: Request,
     payload: UserLogin,
@@ -50,6 +70,17 @@ async def login(
     response_model=Token,
     summary="Refresh access token",
     description="Rotates refresh tokens and provides a newly minted access token pair.",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                scope="auth_refresh",
+                limit_attr="RATE_LIMIT_AUTH_PER_WINDOW",
+                default_limit=30,
+                fail_open=False,
+                ip_only=True,
+            )
+        )
+    ],
 )
 async def refresh_token(
     payload: RefreshTokenRequest,
@@ -64,6 +95,17 @@ async def refresh_token(
     response_model=MessageResponse,
     summary="Log out user",
     description="Revokes the provided refresh token to invalidate the user session.",
+    dependencies=[
+        Depends(
+            rate_limit_dependency(
+                scope="auth_logout",
+                limit_attr="RATE_LIMIT_AUTH_PER_WINDOW",
+                default_limit=30,
+                fail_open=False,
+                ip_only=True,
+            )
+        )
+    ],
 )
 async def logout(
     payload: RefreshTokenRequest,

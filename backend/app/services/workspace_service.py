@@ -67,10 +67,16 @@ class WorkspaceService:
         return ws_path
 
     def prepare_repository_workspace(self, user_id: str, repository_id: str, clean: bool = True) -> Path:
-        """Prepares an empty or existing workspace directory."""
+        """Prepares an empty or existing main ingestion workspace without disturbing snapshot previews."""
         ws_path = self.get_repository_workspace_path(user_id, repository_id)
         if clean and ws_path.exists():
-            shutil.rmtree(ws_path, ignore_errors=True)
+            for child in ws_path.iterdir():
+                if child.name == "snapshots" and child.is_dir():
+                    continue
+                if child.is_dir():
+                    shutil.rmtree(child, ignore_errors=True)
+                else:
+                    child.unlink(missing_ok=True)
         ws_path.mkdir(parents=True, exist_ok=True)
         return ws_path
 
@@ -122,6 +128,119 @@ class WorkspaceService:
 
         return snap_path
 
+    def get_snapshot_preview_workspace_path(
+        self,
+        user_id: str,
+        repository_id: str,
+        snapshot_id: str,
+    ) -> Path:
+        """
+        Returns a strictly isolated on-disk preview workspace:
+        workspaces/<user_id>/<repository_id>/snapshots/<snapshot_id>/
+        """
+        for label, val in (("user_id", user_id), ("repository_id", repository_id), ("snapshot_id", snapshot_id)):
+            cleaned = (val or "").strip()
+            if not cleaned or ".." in cleaned or "/" in cleaned or "\\" in cleaned or "\x00" in cleaned:
+                raise BadRequestException(f"Invalid {label} for snapshot preview workspace")
+
+        safe_user = Path(user_id.strip()).name
+        safe_repo = Path(repository_id.strip()).name
+        safe_snap = Path(snapshot_id.strip()).name
+        preview_root = (self.workspaces_root / safe_user / safe_repo / "snapshots").resolve()
+        preview_path = (preview_root / safe_snap).resolve()
+        try:
+            preview_path.relative_to(preview_root)
+        except ValueError:
+            raise BadRequestException("Invalid snapshot preview workspace path")
+        return preview_path
+
+    def delete_snapshot_preview_workspace(
+        self,
+        user_id: str,
+        repository_id: str,
+        snapshot_id: str,
+    ) -> None:
+        """Safely removes a snapshot-isolated preview workspace."""
+        try:
+            preview_path = self.get_snapshot_preview_workspace_path(user_id, repository_id, snapshot_id)
+            if preview_path.exists():
+                shutil.rmtree(preview_path, ignore_errors=True)
+        except Exception as exc:
+            logger.warning("Failed to delete preview workspace for snapshot %s: %s", snapshot_id, exc)
+
+    async def ensure_snapshot_preview_hydrated(
+        self,
+        user_id: str,
+        repository_id: str,
+        snapshot: RepositorySnapshot,
+    ) -> Path:
+        """
+        Hydrates a historical snapshot into its own isolated preview directory:
+        workspaces/<user_id>/<repository_id>/snapshots/<snapshot.id>/
+        Never touches or falls back to the main latest-ingestion workspace.
+        """
+        from app.services.zip_service import ZipService
+
+        preview_dir = self.get_snapshot_preview_workspace_path(user_id, repository_id, snapshot.id)
+        if preview_dir.exists() and any(preview_dir.iterdir()):
+            return preview_dir
+
+        staging_dir = self.create_temp_dir(f"preview_{snapshot.id[:8]}_")
+        try:
+            local_snap_candidates = [
+                snapshot.commit_sha,
+                snapshot.snapshot_tag,
+                "baseline",
+            ]
+            local_source: Optional[Path] = None
+            for cand in local_snap_candidates:
+                if not cand:
+                    continue
+                try:
+                    cand_path = self.get_snapshot_path(user_id, repository_id, cand)
+                    if cand_path.exists() and any(cand_path.iterdir()):
+                        local_source = cand_path
+                        break
+                except BadRequestException:
+                    continue
+
+            if local_source is not None:
+                shutil.copytree(local_source, staging_dir, dirs_exist_ok=True)
+            elif self.object_storage.is_configured and snapshot.object_key:
+                self.object_storage.validate_object_key(
+                    snapshot.object_key,
+                    expected_user_id=user_id,
+                    expected_repository_id=repository_id,
+                )
+                temp_zip = staging_dir.parent / f".preview_{snapshot.id}.zip"
+                try:
+                    ok, err = await self.object_storage.download_to_file(
+                        snapshot.object_key,
+                        temp_zip,
+                        expected_sha256=snapshot.checksum_sha256,
+                    )
+                    if not ok:
+                        raise BadRequestException(err or "Failed to download historical snapshot archive")
+                    ZipService.validate_and_extract(temp_zip, staging_dir, strip_root_folder=False)
+                finally:
+                    temp_zip.unlink(missing_ok=True)
+            else:
+                raise BadRequestException("Historical snapshot archive is unavailable for preview")
+
+            if not any(staging_dir.iterdir()):
+                raise BadRequestException("Historical snapshot archive contained no files")
+
+            if preview_dir.exists():
+                shutil.rmtree(preview_dir, ignore_errors=True)
+            preview_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(staging_dir), str(preview_dir))
+            return preview_dir
+        except Exception:
+            if preview_dir.exists() and not any(preview_dir.iterdir()):
+                shutil.rmtree(preview_dir, ignore_errors=True)
+            self.cleanup_temp_dir(staging_dir)
+            raise
+
     def create_snapshot(self, user_id: str, repository_id: str, snapshot_id: str = "baseline") -> Path:
         """Creates an on-disk snapshot of the current repository workspace state."""
         ws_path = self.get_repository_workspace_path(user_id, repository_id)
@@ -136,6 +255,119 @@ class WorkspaceService:
                 ignore=shutil.ignore_patterns(".git*", "__pycache__", "node_modules", ".venv", "dist", "coverage"),
             )
         return snap_path
+
+    def get_snapshot_preview_workspace_path(
+        self,
+        user_id: str,
+        repository_id: str,
+        snapshot_id: str,
+    ) -> Path:
+        """
+        Returns a strictly isolated on-disk preview workspace:
+        workspaces/<user_id>/<repository_id>/snapshots/<snapshot_id>/
+        """
+        for label, val in (("user_id", user_id), ("repository_id", repository_id), ("snapshot_id", snapshot_id)):
+            cleaned = (val or "").strip()
+            if not cleaned or ".." in cleaned or "/" in cleaned or "\\" in cleaned or "\x00" in cleaned:
+                raise BadRequestException(f"Invalid {label} for snapshot preview workspace")
+
+        safe_user = Path(user_id.strip()).name
+        safe_repo = Path(repository_id.strip()).name
+        safe_snap = Path(snapshot_id.strip()).name
+        preview_root = (self.workspaces_root / safe_user / safe_repo / "snapshots").resolve()
+        preview_path = (preview_root / safe_snap).resolve()
+        try:
+            preview_path.relative_to(preview_root)
+        except ValueError:
+            raise BadRequestException("Invalid snapshot preview workspace path")
+        return preview_path
+
+    def delete_snapshot_preview_workspace(
+        self,
+        user_id: str,
+        repository_id: str,
+        snapshot_id: str,
+    ) -> None:
+        """Safely removes a snapshot-isolated preview workspace."""
+        try:
+            preview_path = self.get_snapshot_preview_workspace_path(user_id, repository_id, snapshot_id)
+            if preview_path.exists():
+                shutil.rmtree(preview_path, ignore_errors=True)
+        except Exception as exc:
+            logger.warning("Failed to delete preview workspace for snapshot %s: %s", snapshot_id, exc)
+
+    async def ensure_snapshot_preview_hydrated(
+        self,
+        user_id: str,
+        repository_id: str,
+        snapshot: RepositorySnapshot,
+    ) -> Path:
+        """
+        Hydrates a historical snapshot into its own isolated preview directory:
+        workspaces/<user_id>/<repository_id>/snapshots/<snapshot.id>/
+        Never touches or falls back to the main latest-ingestion workspace.
+        """
+        from app.services.zip_service import ZipService
+
+        preview_dir = self.get_snapshot_preview_workspace_path(user_id, repository_id, snapshot.id)
+        if preview_dir.exists() and any(preview_dir.iterdir()):
+            return preview_dir
+
+        staging_dir = self.create_temp_dir(f"preview_{snapshot.id[:8]}_")
+        try:
+            local_snap_candidates = [
+                snapshot.commit_sha,
+                snapshot.snapshot_tag,
+                "baseline",
+            ]
+            local_source: Optional[Path] = None
+            for cand in local_snap_candidates:
+                if not cand:
+                    continue
+                try:
+                    cand_path = self.get_snapshot_path(user_id, repository_id, cand)
+                    if cand_path.exists() and any(cand_path.iterdir()):
+                        local_source = cand_path
+                        break
+                except BadRequestException:
+                    continue
+
+            if local_source is not None:
+                shutil.copytree(local_source, staging_dir, dirs_exist_ok=True)
+            elif self.object_storage.is_configured and snapshot.object_key:
+                self.object_storage.validate_object_key(
+                    snapshot.object_key,
+                    expected_user_id=user_id,
+                    expected_repository_id=repository_id,
+                )
+                temp_zip = staging_dir.parent / f".preview_{snapshot.id}.zip"
+                try:
+                    ok, err = await self.object_storage.download_to_file(
+                        snapshot.object_key,
+                        temp_zip,
+                        expected_sha256=snapshot.checksum_sha256,
+                    )
+                    if not ok:
+                        raise BadRequestException(err or "Failed to download historical snapshot archive")
+                    ZipService.validate_and_extract(temp_zip, staging_dir, strip_root_folder=False)
+                finally:
+                    temp_zip.unlink(missing_ok=True)
+            else:
+                raise BadRequestException("Historical snapshot archive is unavailable for preview")
+
+            if not any(staging_dir.iterdir()):
+                raise BadRequestException("Historical snapshot archive contained no files")
+
+            if preview_dir.exists():
+                shutil.rmtree(preview_dir, ignore_errors=True)
+            preview_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(staging_dir), str(preview_dir))
+            return preview_dir
+        except Exception:
+            if preview_dir.exists() and not any(preview_dir.iterdir()):
+                shutil.rmtree(preview_dir, ignore_errors=True)
+            self.cleanup_temp_dir(staging_dir)
+            raise
 
     async def persist_snapshot(self, user_id: str, repository_id: str, snapshot_id: str = "baseline") -> bool:
         """Uploads an on-disk snapshot to durable object storage when configured."""
@@ -159,6 +391,9 @@ class WorkspaceService:
         *,
         commit_sha: Optional[str] = None,
         snapshot_id: Optional[str] = None,
+        commit_message: Optional[str] = None,
+        commit_author: Optional[str] = None,
+        commit_timestamp: Optional[datetime] = None,
     ) -> Optional[RepositorySnapshot]:
         """
         Packages, uploads, and verifies a snapshot in Backblaze B2, recording
@@ -174,7 +409,8 @@ class WorkspaceService:
             return None
 
         object_key = self.object_storage.build_snapshot_key(user_id, repository_id, effective_snap_id)
-        archive_bytes, manifest = self.object_storage.package_filtered_snapshot(snap_path)
+        tmp_zip, manifest = self.object_storage.package_filtered_snapshot_to_file(snap_path)
+        tmp_zip.unlink(missing_ok=True)
         expected_sha = manifest["archive_sha256"]
 
         # Idempotent reuse if already completed in Supabase + present in B2
@@ -192,12 +428,26 @@ class WorkspaceService:
         existing = existing_q.scalar_one_or_none()
         if existing and existing.checksum_sha256 == expected_sha:
             if not self.object_storage.is_configured or await self.object_storage.exists(object_key):
+                if commit_message and not existing.commit_message:
+                    existing.commit_message = commit_message[:500]
+                if commit_author and not existing.commit_author:
+                    existing.commit_author = commit_author[:150]
+                if commit_timestamp and not existing.commit_timestamp:
+                    existing.commit_timestamp = commit_timestamp
+                if not existing.file_hashes_json:
+                    existing.file_hashes_json = json.dumps(
+                        {p: info["sha256"] for p, info in manifest["files"].items()}
+                    )
+                await session.flush()
                 return existing
 
         snap_record = RepositorySnapshot(
             repository_id=repository_id,
             owner_id=user_id,
             commit_sha=commit_sha,
+            commit_message=commit_message[:500] if commit_message else None,
+            commit_author=commit_author[:150] if commit_author else None,
+            commit_timestamp=commit_timestamp,
             snapshot_tag=snap_tag,
             storage_provider="backblaze_b2" if self.object_storage.is_configured else "local",
             bucket_name=self.object_storage.bucket_name if self.object_storage.is_configured else None,
@@ -212,6 +462,9 @@ class WorkspaceService:
                 "excluded_reasons": manifest["excluded_reasons"],
                 "archive_sha256": expected_sha,
             }),
+            file_hashes_json=json.dumps(
+                {p: info["sha256"] for p, info in manifest["files"].items()}
+            ),
             completed_at=None if self.object_storage.is_configured else datetime.now(timezone.utc),
         )
         session.add(snap_record)
