@@ -17,6 +17,7 @@ from app.schemas.chat import (
     SendMessageRequest,
 )
 from app.services.chat_service import ChatService
+from app.services.rate_limit_service import authenticated_rate_limit_dependency
 from app.services.embedding_service import EmbeddingService
 
 router = APIRouter()
@@ -128,13 +129,19 @@ async def delete_conversation(
     summary="Send message / ask question",
     description="Processes a question through the RAG + NVIDIA reranking pipeline, queries NVIDIA NIM, and returns an evidence-grounded answer with citations.",
 )
-@limiter.limit("30/minute")
 async def send_message(
     request: Request,
     repository_id: str,
     conversation_id: str,
     payload: SendMessageRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="chat_message",
+            limit_attr="RATE_LIMIT_CHAT_PER_WINDOW",
+            default_limit=60,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> ChatMessageResponse:
     msg = await chat_service.send_message(
@@ -170,7 +177,14 @@ async def get_chat_suggestions(
 )
 async def index_embeddings(
     repository_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="index_embeddings",
+            limit_attr="RATE_LIMIT_ANALYSIS_PER_WINDOW",
+            default_limit=60,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     return await embedding_service.index_repository_embeddings(db, repository_id, current_user.id)

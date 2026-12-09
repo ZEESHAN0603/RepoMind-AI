@@ -1,12 +1,13 @@
 import json
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.exceptions import ContentSafetyRejectedError, InvalidResponseError
 from app.ai.provider_manager import ProviderManager
 from app.ai.schemas import EmbeddingResult
 from app.core.config import settings
-from app.core.exceptions import NotFoundException
+from app.core.exceptions import ForbiddenException, NotFoundException
 from app.core.logging import logger
 from app.models.code_chunk import CodeChunk
 from app.repositories.chunk_repository import ChunkRepository
@@ -97,10 +98,14 @@ class EmbeddingService:
         session: AsyncSession,
         repository_id: str,
         user_id: str,
+        *,
+        target_file_ids: Optional[Set[str]] = None,
+        commit: bool = True,
     ) -> Dict[str, Any]:
         """
         Extracts code chunks and computes dense embeddings via NVIDIA NIM,
-        validating all batches before atomically replacing previous repository chunks.
+        validating all batches before atomically replacing previous repository chunks
+        (or only chunks for target_file_ids when running incrementally).
         """
         repo_repo = RepositoryRepository(session)
         chunk_repo = ChunkRepository(session)
@@ -108,6 +113,8 @@ class EmbeddingService:
         repo = await repo_repo.get_by_id(repository_id)
         if not repo:
             raise NotFoundException("Repository not found")
+        if repo.owner_id != user_id:
+            raise ForbiddenException("You do not have permission to access this repository")
 
         target_model = settings.NVIDIA_EMBEDDING_MODEL
 
@@ -117,11 +124,24 @@ class EmbeddingService:
             repository_id=repository_id,
             user_id=user_id,
         )
+        if target_file_ids is not None:
+            raw_chunks = [c for c in raw_chunks if c.file_id in target_file_ids]
 
         if not raw_chunks:
             logger.info("No code chunks generated for repository %s.", repository_id)
-            await chunk_repo.delete_chunks_by_repo(repository_id)
-            await session.commit()
+            if target_file_ids is not None:
+                if target_file_ids:
+                    await session.execute(
+                        delete(CodeChunk).where(
+                            CodeChunk.repository_id == repository_id,
+                            CodeChunk.file_id.in_(list(target_file_ids)),
+                        )
+                    )
+                    await session.flush()
+            else:
+                await chunk_repo.delete_chunks_by_repo(repository_id)
+            if commit:
+                await session.commit()
             return {
                 "repository_id": repository_id,
                 "chunks_indexed": 0,
@@ -164,11 +184,22 @@ class EmbeddingService:
                 )
 
         # 3. Atomically replace previous chunks only after all NVIDIA batches succeed
-        await chunk_repo.delete_chunks_by_repo(repository_id)
+        if target_file_ids is not None:
+            if target_file_ids:
+                await session.execute(
+                    delete(CodeChunk).where(
+                        CodeChunk.repository_id == repository_id,
+                        CodeChunk.file_id.in_(list(target_file_ids)),
+                    )
+                )
+                await session.flush()
+        else:
+            await chunk_repo.delete_chunks_by_repo(repository_id)
         if chunk_entities:
             await chunk_repo.save_chunks_batch(chunk_entities)
 
-        await session.commit()
+        if commit:
+            await session.commit()
         sample_dim = chunk_entities[0].dimension if chunk_entities else settings.NVIDIA_EMBEDDING_DIMENSION
 
         logger.info(

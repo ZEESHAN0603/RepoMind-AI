@@ -2,8 +2,9 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.analysis.registry import ParserRegistry
@@ -36,10 +37,13 @@ class StaticAnalysisService:
         session: AsyncSession,
         repository_id: str,
         user_id: str,
+        *,
+        target_paths: Optional[Set[str]] = None,
+        commit: bool = True,
     ) -> Dict[str, Any]:
         """
-        Executes static analysis across all discovered source files in a repository.
-        Replaces previous analysis results cleanly to prevent duplication.
+        Executes static analysis across all discovered source files (or only target_paths
+        for incremental updates). Replaces previous analysis results cleanly to prevent duplication.
         """
         repo_repo = RepositoryRepository(session)
         file_repo = FileRepository(session)
@@ -56,6 +60,8 @@ class StaticAnalysisService:
         # Fetch discovered files
         all_files = await file_repo.list_files_by_repo(repository_id)
         source_files = [f for f in all_files if f.file_type == "file" and not f.is_binary]
+        if target_paths is not None:
+            source_files = [f for f in source_files if f.path in target_paths]
 
         symbols_to_save: List[CodeSymbol] = []
         imports_to_save: List[CodeImportExport] = []
@@ -178,10 +184,18 @@ class StaticAnalysisService:
                     )
                 )
 
-        # Clear existing analysis results to avoid duplicate accumulation
-        await ci_repo.delete_symbols_by_repo(repository_id)
-        await ci_repo.delete_imports_exports_by_repo(repository_id)
-        await ci_repo.delete_endpoints_by_repo(repository_id)
+        # Clear existing analysis results (scoped to target_paths in incremental mode)
+        if target_paths is not None:
+            target_file_ids = [f.id for f in source_files]
+            if target_file_ids:
+                await session.execute(delete(CodeSymbol).where(CodeSymbol.file_id.in_(target_file_ids)))
+                await session.execute(delete(CodeImportExport).where(CodeImportExport.file_id.in_(target_file_ids)))
+                await session.execute(delete(ApiRouteEndpoint).where(ApiRouteEndpoint.file_id.in_(target_file_ids)))
+                await session.flush()
+        else:
+            await ci_repo.delete_symbols_by_repo(repository_id)
+            await ci_repo.delete_imports_exports_by_repo(repository_id)
+            await ci_repo.delete_endpoints_by_repo(repository_id)
 
         # Save new records in batches
         if symbols_to_save:
@@ -194,7 +208,8 @@ class StaticAnalysisService:
         # Update repository timestamp
         repo.last_analyzed_at = datetime.now(timezone.utc)
         await repo_repo.update(repo)
-        await session.commit()
+        if commit:
+            await session.commit()
 
         stats = await ci_repo.get_analysis_stats(repository_id)
 

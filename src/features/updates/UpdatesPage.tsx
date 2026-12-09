@@ -152,7 +152,10 @@ export function UpdatesPage() {
   );
 
   const githubCommitsCount = useMemo(
-    () => allCommits.filter((c) => Boolean(c.htmlUrl) || c.updateType === 'github_commit').length,
+    () =>
+      allCommits.filter((c) =>
+        Boolean(c.isGitHubCommit || c.htmlUrl || c.updateType === 'github_commit')
+      ).length,
     [allCommits]
   );
 
@@ -161,7 +164,9 @@ export function UpdatesPage() {
       return allCommits.filter((c) => Boolean(c.runId));
     }
     if (timelineFilter === 'github_commit') {
-      return allCommits.filter((c) => Boolean(c.htmlUrl) || c.updateType === 'github_commit');
+      return allCommits.filter((c) =>
+        Boolean(c.isGitHubCommit || c.htmlUrl || c.updateType === 'github_commit')
+      );
     }
     return allCommits;
   }, [allCommits, timelineFilter]);
@@ -239,6 +244,7 @@ export function UpdatesPage() {
 
   const needsLiveCommitPreview = Boolean(
     activeCommit?.sha &&
+      (activeCommit.isGitHubCommit || activeCommit.updateType === 'github_commit' || Boolean(activeCommit.htmlUrl)) &&
       updatesService.getCommitChanges &&
       (!selectedRunId ||
         (activeRunDetail &&
@@ -518,7 +524,15 @@ export function UpdatesPage() {
               ) : (
                 filteredTimelineCommits.map((commit) => {
                   const isSelected = activeCommit?.sha === commit.sha;
-                  const isAnalyzed = (commit.updateType ?? 'analyzed_run') === 'analyzed_run';
+                  const hasRun = Boolean(commit.runId);
+                  const isGh = Boolean(
+                    commit.isGitHubCommit || commit.htmlUrl || commit.updateType === 'github_commit'
+                  );
+                  const badgeLabel = hasRun
+                    ? isGh
+                      ? 'Analyzed Commit'
+                      : 'Analysis Run'
+                    : 'GitHub Commit';
                   return (
                     <button
                       key={commit.sha}
@@ -539,12 +553,12 @@ export function UpdatesPage() {
                           <span
                             className={cn(
                               'rounded px-1.5 py-0.5 text-[10px] font-medium border',
-                              isAnalyzed
+                              hasRun
                                 ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/25'
                                 : 'bg-muted text-muted-foreground border-border'
                             )}
                           >
-                            {isAnalyzed ? 'Analyzed Run' : 'GitHub Commit'}
+                            {badgeLabel}
                           </span>
                         </div>
                         <StatusText status={commit.analysisStatus} />
@@ -710,7 +724,11 @@ export function UpdatesPage() {
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <CardTitle className="text-base flex flex-wrap items-center gap-2">
-                        <span>Commit {activeCommit.shortSha} Analysis</span>
+                        <span>
+                          {activeCommit.isGitHubCommit || activeCommit.htmlUrl
+                            ? `Commit ${activeCommit.shortSha} Analysis`
+                            : `Analysis Run ${activeCommit.shortSha}`}
+                        </span>
                         <span className="font-mono text-xs font-normal text-muted-foreground">
                           ({activeCommit.sha.slice(0, 12)})
                         </span>

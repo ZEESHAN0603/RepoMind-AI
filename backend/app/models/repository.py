@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from app.models.repository_file import RepositoryFile
     from app.models.repository_language import RepositoryLanguage
     from app.models.repository_manifest import RepositoryDependencyManifest
+    from app.models.repository_snapshot import RepositorySnapshot
     from app.models.user import User
     from app.models.architecture_snapshot import ArchitectureSnapshot
     from app.models.code_call import CodeCall
@@ -52,6 +53,7 @@ class Repository(Base, TimestampMixin):
     source_type: Mapped[str] = mapped_column(String(50), default="github_public", nullable=False)
     default_branch: Mapped[str] = mapped_column(String(100), default="main", nullable=False)
     current_commit_sha: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    active_snapshot_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
     visibility: Mapped[str] = mapped_column(String(20), default="public", nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="connected", nullable=False)
     description: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
@@ -151,6 +153,11 @@ class Repository(Base, TimestampMixin):
     )
     versions: Mapped[List["RepositoryVersion"]] = relationship(
         "RepositoryVersion",
+        back_populates="repository",
+        cascade="all, delete-orphan",
+    )
+    snapshots: Mapped[List["RepositorySnapshot"]] = relationship(
+        "RepositorySnapshot",
         back_populates="repository",
         cascade="all, delete-orphan",
     )

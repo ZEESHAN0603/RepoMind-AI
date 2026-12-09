@@ -23,6 +23,7 @@ from app.schemas.documentation import (
 )
 from app.services.documentation_export_service import DocumentationExportService
 from app.services.documentation_generation_service import DocumentationGenerationService
+from app.services.rate_limit_service import authenticated_rate_limit_dependency
 
 router = APIRouter()
 doc_gen_service = DocumentationGenerationService()
@@ -52,7 +53,14 @@ async def _verify_repo_ownership(
 async def generate_documentation(
     repository_id: str,
     payload: GenerateDocumentationRequest = GenerateDocumentationRequest(),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="documentation_generate",
+            limit_attr="RATE_LIMIT_ANALYSIS_PER_WINDOW",
+            default_limit=60,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> GenerateDocumentationResponse:
     await _verify_repo_ownership(repository_id, current_user.id, db)

@@ -16,6 +16,7 @@ from app.schemas.code_intelligence import (
     RepositoryAnalysisOverviewResponse,
     SymbolsListResponse,
 )
+from app.services.rate_limit_service import authenticated_rate_limit_dependency
 from app.services.static_analysis_service import StaticAnalysisService
 
 router = APIRouter()
@@ -45,7 +46,14 @@ async def _verify_repo_ownership(
 )
 async def analyze_repository(
     repository_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="repository_analyze",
+            limit_attr="RATE_LIMIT_ANALYSIS_PER_WINDOW",
+            default_limit=60,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> AnalysisSummaryResponse:
     await _verify_repo_ownership(repository_id, current_user.id, db)

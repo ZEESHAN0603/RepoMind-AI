@@ -37,11 +37,11 @@ export class ApiUpdatesService implements UpdatesService {
     const raw = await res.json();
     const commits: CommitUpdateRecord[] = [];
     const seenShas = new Set<string>();
-    const commitUrlBySha = new Map<string, string>();
+    const commitBySha = new Map<string, any>();
 
     for (const c of raw.commit_history || []) {
-      if (c.sha && c.html_url) {
-        commitUrlBySha.set(c.sha, c.html_url);
+      if (c.sha) {
+        commitBySha.set(c.sha, c);
       }
     }
 
@@ -50,15 +50,36 @@ export class ApiUpdatesService implements UpdatesService {
         const target = run.target_version;
         const sha = run.target_commit_sha || target?.commit_sha || run.id;
         seenShas.add(sha);
+        const matchedGh = commitBySha.get(sha);
+        const isGitHubCommit = Boolean(
+          run.is_github_commit ||
+            matchedGh ||
+            (target?.source_type === 'github_commit' && Boolean(run.target_commit_sha || target?.commit_sha))
+        );
+        const message =
+          target?.commit_message ||
+          matchedGh?.message ||
+          (isGitHubCommit ? `GitHub commit ${sha.slice(0, 7)}` : `Update analysis run ${run.id.slice(0, 8)}`);
+        const author =
+          target?.author_name ||
+          matchedGh?.author_name ||
+          (isGitHubCommit ? 'GitHub Author' : 'RepoMind Analysis');
+        const timestamp =
+          target?.commit_timestamp ||
+          matchedGh?.author_date ||
+          run.analyzed_at ||
+          run.created_at;
+
         commits.push({
           runId: run.id,
           updateType: 'analyzed_run',
+          isGitHubCommit,
           sha,
           shortSha: sha.slice(0, 7),
-          message: target?.commit_message || `Update analysis run ${run.id.slice(0, 8)}`,
-          author: target?.author_name || 'RepoMind Analysis',
-          timestamp: target?.commit_timestamp || run.analyzed_at || run.created_at,
-          htmlUrl: commitUrlBySha.get(sha) ?? null,
+          message,
+          author,
+          timestamp,
+          htmlUrl: run.commit_html_url ?? matchedGh?.html_url ?? null,
           analysisStatus:
             run.status === 'completed'
               ? 'completed'
@@ -78,6 +99,7 @@ export class ApiUpdatesService implements UpdatesService {
       commits.push({
         runId: c.analyzed_run_id || undefined,
         updateType: c.analyzed_run_id ? 'analyzed_run' : 'github_commit',
+        isGitHubCommit: true,
         sha,
         shortSha: c.short_sha || sha.slice(0, 7),
         message: c.message || 'Commit message unavailable',
@@ -87,7 +109,7 @@ export class ApiUpdatesService implements UpdatesService {
         analysisStatus: c.analyzed_run_id ? 'completed' : 'pending',
         impactSummary: c.analyzed_run_id
           ? 'Analyzed update run'
-          : 'GitHub commit (click Analyze to inspect AST diff & blast radius)',
+          : 'Pending GitHub commit (not yet analyzed)',
         changedFiles: [],
       });
     }
@@ -121,6 +143,8 @@ export class ApiUpdatesService implements UpdatesService {
       hasPendingUpdates: raw.has_pending_updates ?? false,
       remoteCheckFailed: raw.remote_check_failed ?? false,
       remoteCheckError: raw.remote_check_error ?? null,
+      remoteRetryAfterSeconds: raw.remote_retry_after_seconds ?? null,
+      remoteResetAt: raw.remote_reset_at ?? null,
       totalRuns: raw.total_runs ?? commits.length,
       commitHistoryPage: raw.commit_history_page ?? page,
       commitHistoryPerPage: raw.commit_history_per_page ?? perPage,

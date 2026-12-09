@@ -101,6 +101,7 @@ class RepositoryResponse(BaseModel):
     source_type: str
     default_branch: str
     current_commit_sha: Optional[str] = None
+    active_snapshot_id: Optional[str] = None
     visibility: str
     status: str
     description: Optional[str] = None
@@ -111,6 +112,8 @@ class RepositoryResponse(BaseModel):
     last_analyzed_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
+    primary_language: Optional[str] = None
+    languages: List[RepositoryLanguageResponse] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -157,6 +160,8 @@ class RepositoryFileContentResponse(BaseModel):
     symbols: List[FileContentSymbolItem] = []
     imports: List[str] = []
     related_files: List[str] = []
+    snapshot_context: str = "latest"
+    analysis_context: str = "latest"
 
 
 class RepositoryOverviewResponse(BaseModel):
@@ -168,6 +173,34 @@ class RepositoryOverviewResponse(BaseModel):
     file_count: int = 0
     folder_count: int = 0
     size_bytes: int = 0
+
+
+class RepositorySnapshotResponse(BaseModel):
+    id: str
+    repository_id: str
+    commit_sha: Optional[str] = None
+    commit_message: Optional[str] = None
+    commit_author: Optional[str] = None
+    commit_timestamp: Optional[datetime] = None
+    snapshot_tag: str
+    storage_provider: str
+    bucket_name: Optional[str] = None
+    object_key: str
+    checksum_sha256: Optional[str] = None
+    archive_size_bytes: int = 0
+    source_size_bytes: int = 0
+    file_count: int = 0
+    excluded_file_count: int = 0
+    status: str
+    error_message: Optional[str] = None
+    completed_at: Optional[datetime] = None
+    created_at: datetime
+    is_latest: bool = False
+    is_active: bool = False
+    eligible_for_pruning: bool = False
+    retention_reason: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 class GitHubAuthorizedRepoItem(BaseModel):
@@ -201,6 +234,7 @@ class GitHubStatusResponse(BaseModel):
     authorized_repositories: List[GitHubAuthorizedRepoItem] = []
     manage_installation_url: Optional[str] = None
     app_configured: bool = False
+    app_config_error: Optional[str] = None
 
 
 class GitHubConnectUrlResponse(BaseModel):
@@ -210,7 +244,7 @@ class GitHubConnectUrlResponse(BaseModel):
 
 class GitHubAppCallbackRequest(BaseModel):
     installation_id: str = Field(..., min_length=1, max_length=100)
-    state: str = Field(..., min_length=1, max_length=2000)
+    state: Optional[str] = Field(None, max_length=2000)
     setup_action: Optional[str] = Field(None, max_length=50)
 
 

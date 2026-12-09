@@ -108,6 +108,8 @@ class UpdateRunResponse(BaseModel):
     ai_summary_status: str
     analyzed_at: Optional[datetime] = None
     created_at: datetime
+    is_github_commit: bool = False
+    commit_html_url: Optional[str] = None
     base_version: Optional[RepositoryVersionResponse] = None
     target_version: Optional[RepositoryVersionResponse] = None
 
@@ -163,11 +165,14 @@ class GitHubCommitItem(BaseModel):
 
 class UpdateHistoryResponse(BaseModel):
     repository_id: str
+    source_type: str = "github_public"
     current_commit_sha: Optional[str] = None
     latest_remote_sha: Optional[str] = None
     has_pending_updates: bool = False
     remote_check_failed: bool = False
     remote_check_error: Optional[str] = None
+    remote_retry_after_seconds: Optional[int] = None
+    remote_reset_at: Optional[str] = None
     total_runs: int = 0
     update_runs: List[UpdateRunResponse] = Field(default_factory=list)
     versions: List[RepositoryVersionResponse] = Field(default_factory=list)

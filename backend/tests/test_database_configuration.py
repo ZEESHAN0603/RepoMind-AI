@@ -130,6 +130,8 @@ def test_alembic_migration_chain_and_head():
         visited.append(current)
 
     assert len(visited) == len(revisions), f"Disconnected migrations detected! Visited {len(visited)} of {len(revisions)}"
-    assert current == "f1a2b3c4d5e6", f"Expected head revision to be f1a2b3c4d5e6, got {current}"
+    assert "k6f7a8b9c0d1" in revisions, "Snapshot history & retention migration k6f7a8b9c0d1 must exist"
+    assert "l7a8b9c0d1e2" in revisions, "B8 monitoring/rate-limit/shared-state migration l7a8b9c0d1e2 must exist"
+    assert current == "l7a8b9c0d1e2", f"Expected head revision to be l7a8b9c0d1e2, got {current}"
 
 

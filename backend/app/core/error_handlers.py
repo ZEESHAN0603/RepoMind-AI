@@ -65,16 +65,25 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         req_id = get_request_id(request)
+        if isinstance(exc.detail, dict):
+            code = str(exc.detail.get("code") or f"HTTP_{exc.status_code}")
+            message = str(exc.detail.get("message") or exc.detail)
+            details = exc.detail
+        else:
+            code = f"HTTP_{exc.status_code}"
+            message = str(exc.detail)
+            details = None
         return JSONResponse(
             status_code=exc.status_code,
             content={
                 "error": {
-                    "code": f"HTTP_{exc.status_code}",
-                    "message": str(exc.detail),
-                    "details": None,
+                    "code": code,
+                    "message": message,
+                    "details": details,
                 },
                 "request_id": req_id,
             },
+            headers=getattr(exc, "headers", None),
         )
 
     @app.exception_handler(AIProviderError)

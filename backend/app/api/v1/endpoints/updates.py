@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.dependencies import get_current_user
+from app.services.rate_limit_service import authenticated_rate_limit_dependency
 from app.core.exceptions import ForbiddenException, NotFoundException
 from app.db.session import get_db
 from app.models.user import User
@@ -37,6 +38,20 @@ async def _verify_repo_access(repository_id: str, user_id: str, db: AsyncSession
     if repo.owner_id != user_id:
         raise ForbiddenException("You do not have access to this repository")
     return repo
+
+
+async def _verify_update_run_access(
+    repository_id: str,
+    update_run_id: str,
+    user_id: str,
+    db: AsyncSession,
+):
+    await _verify_repo_access(repository_id, user_id, db)
+    update_repo = UpdateRepository(db)
+    run = await update_repo.get_update_run_by_id(update_run_id)
+    if not run or run.repository_id != repository_id:
+        raise NotFoundException("Update analysis run not found")
+    return run, update_repo
 
 
 @router.get(
@@ -74,7 +89,14 @@ async def get_repository_update_history(
 async def create_update_analysis(
     repository_id: str,
     payload: UpdateRunCreateRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="update_analyze",
+            limit_attr="RATE_LIMIT_ANALYSIS_PER_WINDOW",
+            default_limit=60,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> UpdateRunResponse:
     await _verify_repo_access(repository_id, current_user.id, db)
@@ -197,8 +219,7 @@ async def list_update_file_changes(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> List[FileChangeResponse]:
-    await _verify_repo_access(repository_id, current_user.id, db)
-    update_repo = UpdateRepository(db)
+    _, update_repo = await _verify_update_run_access(repository_id, update_run_id, current_user.id, db)
     changes = await update_repo.list_file_changes_by_run(update_run_id, change_type)
     return [FileChangeResponse.model_validate(c) for c in changes]
 
@@ -217,8 +238,7 @@ async def list_update_symbol_changes(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> List[SymbolChangeResponse]:
-    await _verify_repo_access(repository_id, current_user.id, db)
-    update_repo = UpdateRepository(db)
+    _, update_repo = await _verify_update_run_access(repository_id, update_run_id, current_user.id, db)
     changes = await update_repo.list_symbol_changes_by_run(update_run_id, symbol_type)
     return [
         SymbolChangeResponse(
@@ -251,8 +271,7 @@ async def list_update_impact_records(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> List[ImpactRecordResponse]:
-    await _verify_repo_access(repository_id, current_user.id, db)
-    update_repo = UpdateRepository(db)
+    _, update_repo = await _verify_update_run_access(repository_id, update_run_id, current_user.id, db)
     records = await update_repo.list_impact_records_by_run(update_run_id, impact_level)
     return [ImpactRecordResponse.model_validate(r) for r in records]
 
@@ -286,7 +305,14 @@ async def explain_update_run(
     repository_id: str,
     update_run_id: str,
     payload: AIExplainRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="update_explain",
+            limit_attr="RATE_LIMIT_CHAT_PER_WINDOW",
+            default_limit=60,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> AIExplainResponse:
     repo = await _verify_repo_access(repository_id, current_user.id, db)
@@ -346,7 +372,14 @@ async def explain_update_run(
 async def compare_repository_updates(
     repository_id: str,
     payload: AdHocCompareRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="update_compare",
+            limit_attr="RATE_LIMIT_ANALYSIS_PER_WINDOW",
+            default_limit=60,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> UpdateRunDetailResponse:
     await _verify_repo_access(repository_id, current_user.id, db)

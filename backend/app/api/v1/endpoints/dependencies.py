@@ -16,6 +16,7 @@ from app.schemas.dependency import (
     UnresolvedDependenciesResponse,
 )
 from app.services.dependency_service import DependencyService
+from app.services.rate_limit_service import authenticated_rate_limit_dependency
 
 router = APIRouter()
 dependency_service = DependencyService()
@@ -65,7 +66,14 @@ async def get_dependency_graph(
 )
 async def analyze_dependencies(
     repository_id: str,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(
+        authenticated_rate_limit_dependency(
+            scope="dependency_analyze",
+            limit_attr="RATE_LIMIT_ANALYSIS_PER_WINDOW",
+            default_limit=60,
+            fail_open=False,
+        )
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> DependencyAnalysisData:
     await _verify_repo_access(repository_id, current_user.id, db)

@@ -13,7 +13,11 @@ class RepositoryRepository:
         self.session = session
 
     async def get_by_id(self, repo_id: str) -> Optional[Repository]:
-        query = select(Repository).where(Repository.id == repo_id)
+        query = (
+            select(Repository)
+            .options(selectinload(Repository.languages))
+            .where(Repository.id == repo_id)
+        )
         result = await self.session.execute(query)
         return result.scalar_one_or_none()
 
@@ -42,6 +46,7 @@ class RepositoryRepository:
     async def list_by_owner(self, owner_id: str) -> List[Repository]:
         query = (
             select(Repository)
+            .options(selectinload(Repository.languages))
             .where(Repository.owner_id == owner_id)
             .order_by(Repository.created_at.desc())
         )

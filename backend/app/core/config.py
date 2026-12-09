@@ -1,7 +1,38 @@
+import ipaddress
 import json
 from typing import List, Union
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+DEFAULT_DEV_JWT_SECRET = "repomind-super-secret-development-key-change-in-production-min-32-chars"
+_INSECURE_SECRET_MARKERS = (
+    "replace-this",
+    "change-in-production",
+    "changeme",
+    "change-me",
+    "placeholder",
+    "your-secret",
+    "example",
+    "dev-secret",
+)
+
+
+def _is_insecure_secret(value: str) -> bool:
+    """Returns True if a secret is empty, too short, default, or a known placeholder."""
+    cleaned = (value or "").strip()
+    if not cleaned or len(cleaned) < 32:
+        return True
+    if cleaned == DEFAULT_DEV_JWT_SECRET:
+        return True
+    lowered = cleaned.lower()
+    if lowered in {"secret", "jwt-secret", "password", "default", "repomind"}:
+        return True
+    if any(marker in lowered for marker in _INSECURE_SECRET_MARKERS):
+        return True
+    if len(set(cleaned)) < 8:
+        return True
+    return False
 
 
 class Settings(BaseSettings):
@@ -19,11 +50,12 @@ class Settings(BaseSettings):
 
     # URLs & CORS
     BACKEND_URL: str = "http://localhost:8000"
-    FRONTEND_URL: str = "http://localhost:5173"
+    FRONTEND_URL: str = "http://localhost:3000"
     ALLOWED_ORIGINS: Union[List[str], str] = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
-        "http://localhost:3000",
     ]
 
     # Database Configuration (Supabase Managed PostgreSQL)
@@ -41,19 +73,63 @@ class Settings(BaseSettings):
     SUPABASE_SERVICE_ROLE_KEY: str = ""
 
     # Security & Authentication (JWT)
-    JWT_SECRET: str = "repomind-super-secret-development-key-change-in-production-min-32-chars"
+    JWT_SECRET: str = DEFAULT_DEV_JWT_SECRET
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
-    # Logging
+    # Logging & Monitoring
     LOG_LEVEL: str = "INFO"
+    LOG_FORMAT: str = "json"  # "json" or "text"
+    LOG_SERVICE_NAME: str = "repomind-api"
+
+    # Distributed Rate Limiting
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
+    RATE_LIMIT_AUTH_PER_WINDOW: int = 15
+    RATE_LIMIT_INGEST_PER_WINDOW: int = 20
+    RATE_LIMIT_CHAT_PER_WINDOW: int = 60
+    RATE_LIMIT_ANALYSIS_PER_WINDOW: int = 60
+    RATE_LIMIT_GITHUB_PER_WINDOW: int = 30
+    RATE_LIMIT_OPS_PER_WINDOW: int = 30
+    RATE_LIMIT_FAIL_OPEN_DEFAULT: bool = False
+    RATE_LIMIT_BUCKET_CLEANUP_ENABLED: bool = True
+    RATE_LIMIT_BUCKET_TTL_SECONDS: int = 3600
+    RATE_LIMIT_BUCKET_CLEANUP_BATCH_SIZE: int = 500
+    TRUSTED_PROXY_IPS: Union[List[str], str] = []
+
+    # Internal Operations Health Endpoint Authentication
+    OPS_HEALTH_TOKEN: str = ""
+
+    # Worker Heartbeat & Storage Cleanup Recovery
+    WORKER_HEARTBEAT_STALE_SECONDS: int = 90
+    CLEANUP_SWEEP_ENABLED: bool = False  # Disabled by default until staging verification
+    CLEANUP_SWEEP_BATCH_SIZE: int = 20
+    CLEANUP_RETRY_MAX_ATTEMPTS: int = 5
+    CLEANUP_RETRY_BASE_DELAY_SECONDS: float = 30.0
+    CLEANUP_RETRY_MAX_DELAY_SECONDS: float = 3600.0
 
     # Workspace & Storage Configuration
     STORAGE_DIR: str = "./storage"
     MAX_UPLOAD_SIZE_BYTES: int = 52428800  # 50 MB
     MAX_UNCOMPRESSED_SIZE_BYTES: int = 262144000  # 250 MB
     MAX_EXTRACT_FILE_COUNT: int = 10000
+
+    # Durable Ingestion Queue & Worker Configuration
+    INGESTION_JOB_MAX_RETRIES: int = 3
+    INGESTION_RETRY_BASE_DELAY_SECONDS: float = 5.0
+    INGESTION_RETRY_MAX_DELAY_SECONDS: float = 120.0
+    INGESTION_WORKER_POLL_INTERVAL_SECONDS: float = 2.0
+    INGESTION_STALE_JOB_TIMEOUT_SECONDS: int = 300
+    INGESTION_INLINE_FALLBACK: bool = True
+
+    # Per-User Quotas & Usage Limits
+    QUOTA_MAX_REPOSITORIES: int = 20
+    QUOTA_MAX_REPOSITORY_SIZE_BYTES: int = 262144000  # 250 MB
+    QUOTA_MAX_SNAPSHOT_SIZE_BYTES: int = 104857600  # 100 MB
+    QUOTA_MAX_MONTHLY_INGESTIONS: int = 100
+    QUOTA_MAX_STORAGE_BYTES: int = 1073741824  # 1 GB
+    QUOTA_MAX_CONCURRENT_JOBS: int = 3
 
     # Durable Object Storage (Backblaze B2 / S3-compatible)
     B2_ENDPOINT_URL: str = ""
@@ -62,10 +138,22 @@ class Settings(BaseSettings):
     B2_KEY_ID: str = ""
     B2_APPLICATION_KEY: str = ""
     B2_KEY_PREFIX: str = "repomind"
+    B2_MAX_FILE_SIZE_BYTES: int = 2097152  # 2 MB per source file
+    B2_MAX_SNAPSHOT_SIZE_BYTES: int = 104857600  # 100 MB per snapshot archive
+    SNAPSHOT_RETENTION_ENABLED: bool = True
+    SNAPSHOT_RETENTION_MAX_COUNT: int = 10
+    SNAPSHOT_RETENTION_MAX_AGE_DAYS: int = 90
+    B2_MAX_RETRIES: int = 3
+    B2_RETRY_BASE_DELAY_SECONDS: float = 0.5
+    B2_RETRY_MAX_DELAY_SECONDS: float = 10.0
+    B2_REQUEST_TIMEOUT_SECONDS: float = 60.0
+    B2_CONNECT_TIMEOUT_SECONDS: float = 10.0
 
     # GitHub Integration (GitHub App + legacy OAuth/PAT fallback)
     GITHUB_APP_ID: str = ""
     GITHUB_PRIVATE_KEY: str = ""
+    GITHUB_PRIVATE_KEY_BASE64: str = ""
+    GITHUB_PRIVATE_KEY_PATH: str = ""
     GITHUB_APP_SLUG: str = ""
     GITHUB_WEBHOOK_SECRET: str = ""
     GITHUB_CLIENT_ID: str = ""
@@ -81,8 +169,20 @@ class Settings(BaseSettings):
         "__pycache__",
         "dist",
         "build",
+        "out",
         ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".cache",
         "coverage",
+        "vendor",
+        "target",
+        "bin",
+        "obj",
+        "site-packages",
+        ".mypy_cache",
+        ".ruff_cache",
         ".pytest_cache",
         ".idea",
         ".vscode",
@@ -144,6 +244,65 @@ class Settings(BaseSettings):
         elif isinstance(v, list):
             return v
         return []
+
+    @field_validator("TRUSTED_PROXY_IPS", mode="before")
+    @classmethod
+    def parse_trusted_proxy_ips(cls, v: Union[str, List[str]]) -> List[str]:
+        if isinstance(v, str):
+            raw = v.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                try:
+                    items = json.loads(raw)
+                except Exception as exc:
+                    raise ValueError(f"Invalid TRUSTED_PROXY_IPS JSON list: {exc}") from exc
+            else:
+                items = [i.strip() for i in raw.split(",") if i.strip()]
+        elif isinstance(v, list):
+            items = [str(i).strip() for i in v if str(i).strip()]
+        else:
+            items = []
+
+        validated: List[str] = []
+        for item in items:
+            try:
+                net = ipaddress.ip_network(item, strict=False)
+            except ValueError as exc:
+                raise ValueError(f"Invalid trusted proxy IP/CIDR '{item}': {exc}") from exc
+            validated.append(str(net))
+        return validated
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        """Enforces strong, independent secrets when running in production."""
+        if (self.APP_ENV or "").strip().lower() == "production":
+            jwt_secret = (self.JWT_SECRET or "").strip()
+            if _is_insecure_secret(jwt_secret):
+                raise ValueError(
+                    "JWT_SECRET must be set to a strong, non-default secret (at least 32 characters) when APP_ENV=production."
+                )
+
+            enc_key = (self.GITHUB_TOKEN_ENCRYPTION_KEY or "").strip()
+            if _is_insecure_secret(enc_key):
+                raise ValueError(
+                    "GITHUB_TOKEN_ENCRYPTION_KEY must be set to an independent, strong key (at least 32 characters) when APP_ENV=production."
+                )
+            if enc_key == jwt_secret:
+                raise ValueError(
+                    "GITHUB_TOKEN_ENCRYPTION_KEY must be independent from JWT_SECRET when APP_ENV=production."
+                )
+
+            ops_token = (self.OPS_HEALTH_TOKEN or "").strip()
+            if _is_insecure_secret(ops_token):
+                raise ValueError(
+                    "OPS_HEALTH_TOKEN must be set to a strong, non-default secret (at least 32 characters) when APP_ENV=production."
+                )
+            if ops_token in {jwt_secret, enc_key}:
+                raise ValueError(
+                    "OPS_HEALTH_TOKEN must be independent from JWT_SECRET and GITHUB_TOKEN_ENCRYPTION_KEY when APP_ENV=production."
+                )
+        return self
 
     model_config = SettingsConfigDict(
         env_file=".env",

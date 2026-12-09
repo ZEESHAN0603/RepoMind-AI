@@ -9,9 +9,15 @@ import { API_BASE, apiFetch, getAuthHeader } from './client';
 
 function mapBackendRepoToFrontend(raw: any, overview?: any): Repository {
   const languages: Record<string, number> = {};
-  if (overview && overview.languages) {
-    for (const l of overview.languages) {
-      languages[l.language] = Math.round(l.percentage);
+  const langList = overview?.languages ?? raw?.languages;
+  if (Array.isArray(langList)) {
+    const sorted = [...langList].sort(
+      (a: any, b: any) => (b.byte_count ?? 0) - (a.byte_count ?? 0) || (b.percentage ?? 0) - (a.percentage ?? 0)
+    );
+    for (const l of sorted) {
+      if (l?.language) {
+        languages[l.language] = Math.round(l.percentage ?? 0);
+      }
     }
   }
 
@@ -31,6 +37,11 @@ function mapBackendRepoToFrontend(raw: any, overview?: any): Repository {
     }
   }
 
+  const primaryLanguage =
+    raw?.primary_language ||
+    Object.keys(languages)[0] ||
+    'Unknown';
+
   return {
     id: raw.id,
     name: raw.name,
@@ -40,8 +51,8 @@ function mapBackendRepoToFrontend(raw: any, overview?: any): Repository {
     availableBranches: availableBranches.length > 0 ? availableBranches : [raw.default_branch || 'main'],
     commitSha: raw.current_commit_sha || 'latest',
     description: raw.description || '',
-    language: Object.keys(languages)[0] || 'Python',
-    languages: Object.keys(languages).length > 0 ? languages : { Python: 100 },
+    language: primaryLanguage,
+    languages,
     frameworks: Array.from(new Set(frameworks)),
     status: (raw.status === 'completed' ? 'completed' : raw.status === 'failed' ? 'failed' : raw.status === 'ingesting' ? 'analyzing' : 'pending'),
     fileCount: raw.file_count || (overview?.file_count ?? 0),
