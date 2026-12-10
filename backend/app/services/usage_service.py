@@ -1,8 +1,8 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import shutil
-from typing import Any, Dict, List, Optional
-from sqlalchemy import func, select
+from typing import Any, Dict, List, Optional, Tuple
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -11,7 +11,12 @@ from app.core.logging import logger
 from app.models.ingestion_job import ACTIVE_JOB_STATUSES, RepositoryIngestionJob
 from app.models.repository import Repository
 from app.models.repository_snapshot import RepositorySnapshot
-from app.models.usage_tracking import StorageCleanupTask, UserUsagePeriod, UserUsageSummary
+from app.models.usage_tracking import (
+    StorageCleanupTask,
+    StorageReservation,
+    UserUsagePeriod,
+    UserUsageSummary,
+)
 from app.models.user import User
 
 
@@ -192,21 +197,282 @@ class QuotaUsageService:
             )
 
     @classmethod
+    async def _acquire_global_storage_lock(cls, session: AsyncSession) -> None:
+        """Acquires a transaction-scoped advisory lock on PostgreSQL to serialize global budget checks."""
+        bind = session.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            await session.execute(text("SELECT pg_advisory_xact_lock(918273645)"))
+
+    @classmethod
+    async def expire_stale_reservations(
+        cls,
+        session: AsyncSession,
+        *,
+        now: Optional[datetime] = None,
+    ) -> int:
+        """Expires abandoned pending upload reservations past their TTL."""
+        current_time = now or datetime.now(timezone.utc)
+        res = await session.execute(
+            update(StorageReservation)
+            .where(
+                StorageReservation.status == "pending",
+                StorageReservation.expires_at <= current_time,
+            )
+            .values(status="expired", released_at=current_time)
+        )
+        return int(res.rowcount or 0)
+
+    @classmethod
+    async def get_global_storage_totals(
+        cls,
+        session: AsyncSession,
+        *,
+        now: Optional[datetime] = None,
+    ) -> Tuple[int, int]:
+        """Returns (global_stored_bytes, global_pending_reserved_bytes)."""
+        current_time = now or datetime.now(timezone.utc)
+        stored_res = await session.execute(
+            select(func.coalesce(func.sum(UserUsageSummary.stored_bytes), 0))
+        )
+        global_stored = max(0, int(stored_res.scalar_one() or 0))
+
+        reserved_res = await session.execute(
+            select(func.coalesce(func.sum(StorageReservation.reserved_bytes), 0)).where(
+                StorageReservation.status == "pending",
+                StorageReservation.expires_at > current_time,
+            )
+        )
+        global_reserved = max(0, int(reserved_res.scalar_one() or 0))
+        return global_stored, global_reserved
+
+    @classmethod
+    async def get_user_reserved_bytes(
+        cls,
+        session: AsyncSession,
+        user_id: str,
+        *,
+        now: Optional[datetime] = None,
+    ) -> int:
+        current_time = now or datetime.now(timezone.utc)
+        res = await session.execute(
+            select(func.coalesce(func.sum(StorageReservation.reserved_bytes), 0)).where(
+                StorageReservation.user_id == user_id,
+                StorageReservation.status == "pending",
+                StorageReservation.expires_at > current_time,
+            )
+        )
+        return max(0, int(res.scalar_one() or 0))
+
+    @classmethod
+    def compute_dynamic_user_quota(
+        cls,
+        *,
+        user_used_bytes: int,
+        global_used_bytes: int,
+    ) -> Tuple[int, int, int]:
+        """
+        Dynamic fair-share allocation policy:
+        - Each user has a configurable ceiling: min(QUOTA_MAX_STORAGE_BYTES, GLOBAL_STORAGE_BUDGET_BYTES * share_ratio).
+        - Unused shared capacity is dynamically available up to that ceiling.
+        - When shared remaining capacity shrinks, allocated quota adjusts to user_used + global_remaining.
+        Returns (effective_ceiling, allocated_quota, remaining_quota).
+        """
+        global_budget = max(0, int(settings.GLOBAL_STORAGE_BUDGET_BYTES))
+        share_ratio = min(1.0, max(0.05, float(settings.QUOTA_USER_MAX_SHARE_RATIO)))
+        max_per_user = max(0, int(settings.QUOTA_MAX_STORAGE_BYTES))
+        effective_ceiling = min(max_per_user, int(global_budget * share_ratio)) if global_budget > 0 else 0
+        global_remaining = max(0, global_budget - max(0, global_used_bytes))
+        allocated_quota = min(effective_ceiling, max(0, user_used_bytes) + global_remaining)
+        remaining_quota = max(0, allocated_quota - max(0, user_used_bytes))
+        return effective_ceiling, allocated_quota, remaining_quota
+
+    @classmethod
+    async def reserve_storage_bytes(
+        cls,
+        session: AsyncSession,
+        user_id: str,
+        repository_id: str,
+        object_key: str,
+        requested_bytes: int,
+        *,
+        now: Optional[datetime] = None,
+    ) -> StorageReservation:
+        """
+        Atomically reserves storage capacity for a pending upload under both
+        per-user dynamic quota and the shared global storage budget.
+        """
+        req_bytes = max(0, int(requested_bytes))
+        current_time = now or datetime.now(timezone.utc)
+        expires_at = current_time + timedelta(
+            seconds=max(60, int(settings.STORAGE_RESERVATION_TTL_SECONDS))
+        )
+
+        cls.check_snapshot_size_quota(req_bytes)
+        await cls._acquire_global_storage_lock(session)
+        await cls.expire_stale_reservations(session, now=current_time)
+
+        summary = await cls.get_or_create_summary(session, user_id, for_update=True)
+        user_reserved = await cls.get_user_reserved_bytes(session, user_id, now=current_time)
+        global_stored, global_reserved = await cls.get_global_storage_totals(
+            session, now=current_time
+        )
+
+        # Idempotent reuse if this exact pending reservation already exists
+        existing_res = await session.execute(
+            select(StorageReservation)
+            .where(
+                StorageReservation.user_id == user_id,
+                StorageReservation.object_key == object_key,
+                StorageReservation.status == "pending",
+            )
+            .limit(1)
+        )
+        existing = existing_res.scalar_one_or_none()
+        prior_for_key = int(existing.reserved_bytes) if existing else 0
+        delta_bytes = max(0, req_bytes - prior_for_key)
+
+        user_effective_used = max(0, int(summary.stored_bytes)) + user_reserved
+        global_effective_used = global_stored + global_reserved
+
+        effective_ceiling, allocated_quota, _ = cls.compute_dynamic_user_quota(
+            user_used_bytes=user_effective_used,
+            global_used_bytes=global_effective_used,
+        )
+
+        if (user_effective_used + delta_bytes) > effective_ceiling:
+            raise AppException(
+                message="User storage quota exceeded.",
+                status_code=429,
+                code="QUOTA_MAX_STORAGE_EXCEEDED",
+                details={
+                    "limit_bytes": effective_ceiling,
+                    "used_bytes": user_effective_used,
+                    "requested_bytes": req_bytes,
+                },
+            )
+
+        if (global_effective_used + delta_bytes) > int(settings.GLOBAL_STORAGE_BUDGET_BYTES):
+            raise AppException(
+                message="Shared application storage capacity limit reached.",
+                status_code=429,
+                code="GLOBAL_STORAGE_BUDGET_EXCEEDED",
+                details={
+                    "allocated_bytes": allocated_quota,
+                    "used_bytes": user_effective_used,
+                    "requested_bytes": req_bytes,
+                },
+            )
+
+        if existing is not None:
+            existing.reserved_bytes = req_bytes
+            existing.expires_at = expires_at
+            await session.flush()
+            return existing
+
+        reservation = StorageReservation(
+            user_id=user_id,
+            repository_id=repository_id,
+            object_key=object_key,
+            reserved_bytes=req_bytes,
+            status="pending",
+            expires_at=expires_at,
+        )
+        session.add(reservation)
+        await session.flush()
+        return reservation
+
+    @classmethod
+    async def commit_storage_reservation(
+        cls,
+        session: AsyncSession,
+        reservation_id: str,
+        actual_bytes: int,
+    ) -> bool:
+        """
+        Commits a pending reservation exactly once after verified upload.
+        Returns True if accounting was updated, False if already committed/released.
+        """
+        current_time = datetime.now(timezone.utc)
+        claim = await session.execute(
+            update(StorageReservation)
+            .where(
+                StorageReservation.id == reservation_id,
+                StorageReservation.status == "pending",
+            )
+            .values(
+                status="committed",
+                committed_at=current_time,
+                reserved_bytes=max(0, int(actual_bytes)),
+            )
+        )
+        if (claim.rowcount or 0) == 0:
+            return False
+
+        res_obj = await session.get(StorageReservation, reservation_id)
+        if res_obj is not None:
+            summary = await cls.get_or_create_summary(session, res_obj.user_id, for_update=True)
+            summary.snapshot_count += 1
+            summary.stored_bytes = max(0, int(summary.stored_bytes) + max(0, int(actual_bytes)))
+            await session.flush()
+        return True
+
+    @classmethod
+    async def release_storage_reservation(
+        cls,
+        session: AsyncSession,
+        reservation_id: str,
+    ) -> bool:
+        """Releases a pending reservation after a failed or aborted upload."""
+        current_time = datetime.now(timezone.utc)
+        res = await session.execute(
+            update(StorageReservation)
+            .where(
+                StorageReservation.id == reservation_id,
+                StorageReservation.status == "pending",
+            )
+            .values(status="released", released_at=current_time)
+        )
+        await session.flush()
+        return (res.rowcount or 0) > 0
+
+    @classmethod
     async def check_storage_quota(
         cls,
         session: AsyncSession,
         user_id: str,
         additional_bytes: int,
     ) -> None:
+        await cls._acquire_global_storage_lock(session)
+        await cls.expire_stale_reservations(session)
         summary = await cls.get_or_create_summary(session, user_id, for_update=True)
-        if (summary.stored_bytes + additional_bytes) > settings.QUOTA_MAX_STORAGE_BYTES:
+        user_reserved = await cls.get_user_reserved_bytes(session, user_id)
+        global_stored, global_reserved = await cls.get_global_storage_totals(session)
+
+        user_effective = max(0, int(summary.stored_bytes)) + user_reserved
+        global_effective = global_stored + global_reserved
+        effective_ceiling, _, _ = cls.compute_dynamic_user_quota(
+            user_used_bytes=user_effective,
+            global_used_bytes=global_effective,
+        )
+
+        if (user_effective + additional_bytes) > effective_ceiling:
             raise AppException(
                 message="User storage quota exceeded.",
                 status_code=429,
                 code="QUOTA_MAX_STORAGE_EXCEEDED",
                 details={
-                    "limit_bytes": settings.QUOTA_MAX_STORAGE_BYTES,
-                    "used_bytes": summary.stored_bytes,
+                    "limit_bytes": effective_ceiling,
+                    "used_bytes": user_effective,
+                    "requested_bytes": additional_bytes,
+                },
+            )
+        if (global_effective + additional_bytes) > int(settings.GLOBAL_STORAGE_BUDGET_BYTES):
+            raise AppException(
+                message="Shared application storage capacity limit reached.",
+                status_code=429,
+                code="GLOBAL_STORAGE_BUDGET_EXCEEDED",
+                details={
+                    "used_bytes": user_effective,
                     "requested_bytes": additional_bytes,
                 },
             )
@@ -331,18 +597,35 @@ class QuotaUsageService:
         )
         active_jobs = int(active_res.scalar_one() or 0)
 
+        user_reserved = await cls.get_user_reserved_bytes(session, user_id)
+        global_stored, global_reserved = await cls.get_global_storage_totals(session)
+        user_effective = max(0, int(summary.stored_bytes)) + user_reserved
+        global_effective = global_stored + global_reserved
+        _, allocated_storage_bytes, remaining_storage_bytes = cls.compute_dynamic_user_quota(
+            user_used_bytes=user_effective,
+            global_used_bytes=global_effective,
+        )
+        storage_usage_percent = round(
+            min(100.0, (user_effective / max(1, allocated_storage_bytes)) * 100.0),
+            1,
+        )
+
         limits = {
             "max_repositories": settings.QUOTA_MAX_REPOSITORIES,
             "max_repository_size_bytes": settings.QUOTA_MAX_REPOSITORY_SIZE_BYTES,
             "max_snapshot_size_bytes": settings.QUOTA_MAX_SNAPSHOT_SIZE_BYTES,
             "max_monthly_ingestions": settings.QUOTA_MAX_MONTHLY_INGESTIONS,
-            "max_storage_bytes": settings.QUOTA_MAX_STORAGE_BYTES,
+            "max_storage_bytes": allocated_storage_bytes,
+            "allocated_storage_bytes": allocated_storage_bytes,
             "max_concurrent_jobs": settings.QUOTA_MAX_CONCURRENT_JOBS,
         }
         usage = {
             "repository_count": summary.repository_count,
             "snapshot_count": summary.snapshot_count,
             "stored_bytes": summary.stored_bytes,
+            "reserved_bytes": user_reserved,
+            "storage_usage_percent": storage_usage_percent,
+            "storage_limit_reached": remaining_storage_bytes == 0,
             "ingestion_operations": period.ingestion_operations,
             "successful_ingestions": period.successful_ingestions,
             "failed_ingestions": period.failed_ingestions,
@@ -350,7 +633,7 @@ class QuotaUsageService:
         }
         remaining = {
             "repositories": max(0, limits["max_repositories"] - usage["repository_count"]),
-            "storage_bytes": max(0, limits["max_storage_bytes"] - usage["stored_bytes"]),
+            "storage_bytes": remaining_storage_bytes,
             "monthly_ingestions": max(0, limits["max_monthly_ingestions"] - usage["ingestion_operations"]),
             "concurrent_jobs": max(0, limits["max_concurrent_jobs"] - usage["active_jobs"]),
         }
@@ -466,6 +749,57 @@ class QuotaUsageService:
         }
 
     @classmethod
+    async def reconcile_user_usage_with_b2(
+        cls,
+        session: AsyncSession,
+        user_id: str,
+        object_storage: Any,
+    ) -> Dict[str, Any]:
+        """
+        Reconciles a user's stored_bytes against actual objects present in Backblaze B2
+        for completed snapshots, marking missing objects and avoiding negative counters.
+        """
+        await cls.expire_stale_reservations(session)
+        snaps_res = await session.execute(
+            select(RepositorySnapshot).where(
+                RepositorySnapshot.owner_id == user_id,
+                RepositorySnapshot.status == "completed",
+            )
+        )
+        snaps = list(snaps_res.scalars().all())
+        verified_bytes = 0
+        verified_count = 0
+        missing_count = 0
+
+        for snap in snaps:
+            if object_storage and object_storage.is_configured and snap.object_key:
+                try:
+                    head = await object_storage.head_object(snap.object_key)
+                except Exception:
+                    head = None
+                if head is None:
+                    missing_count += 1
+                    continue
+                actual_size = int(head.get("ContentLength") or snap.archive_size_bytes or 0)
+                verified_bytes += max(0, actual_size)
+                verified_count += 1
+            else:
+                verified_bytes += max(0, int(snap.archive_size_bytes or 0))
+                verified_count += 1
+
+        summary = await cls.get_or_create_summary(session, user_id, for_update=True)
+        summary.snapshot_count = max(0, verified_count)
+        summary.stored_bytes = max(0, verified_bytes)
+        summary.last_reconciled_at = datetime.now(timezone.utc)
+        await session.flush()
+        return {
+            "user_id": user_id,
+            "verified_snapshots": verified_count,
+            "missing_objects": missing_count,
+            "stored_bytes": summary.stored_bytes,
+        }
+
+    @classmethod
     async def safe_delete_user_account(
         cls,
         session: AsyncSession,
@@ -553,4 +887,55 @@ class QuotaUsageService:
             "deleted": True,
             "partial_storage_failure": bool(failed_keys),
             "failed_keys": failed_keys,
+        }
+
+    @classmethod
+    async def reconcile_user_usage_with_b2(
+        cls,
+        session: AsyncSession,
+        user_id: str,
+        object_storage: Any,
+    ) -> Dict[str, Any]:
+        """
+        Reconciles a user's stored_bytes against actual objects present in Backblaze B2
+        for completed snapshots, marking missing objects and avoiding negative counters.
+        """
+        await cls.expire_stale_reservations(session)
+        snaps_res = await session.execute(
+            select(RepositorySnapshot).where(
+                RepositorySnapshot.owner_id == user_id,
+                RepositorySnapshot.status == "completed",
+            )
+        )
+        snaps = list(snaps_res.scalars().all())
+        verified_bytes = 0
+        verified_count = 0
+        missing_count = 0
+
+        for snap in snaps:
+            if object_storage and object_storage.is_configured and snap.object_key:
+                try:
+                    head = await object_storage.head_object(snap.object_key)
+                except Exception:
+                    head = None
+                if head is None:
+                    missing_count += 1
+                    continue
+                actual_size = int(head.get("ContentLength") or snap.archive_size_bytes or 0)
+                verified_bytes += max(0, actual_size)
+                verified_count += 1
+            else:
+                verified_bytes += max(0, int(snap.archive_size_bytes or 0))
+                verified_count += 1
+
+        summary = await cls.get_or_create_summary(session, user_id, for_update=True)
+        summary.snapshot_count = max(0, verified_count)
+        summary.stored_bytes = max(0, verified_bytes)
+        summary.last_reconciled_at = datetime.now(timezone.utc)
+        await session.flush()
+        return {
+            "user_id": user_id,
+            "verified_snapshots": verified_count,
+            "missing_objects": missing_count,
+            "stored_bytes": summary.stored_bytes,
         }

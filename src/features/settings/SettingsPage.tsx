@@ -105,12 +105,16 @@ interface BackendUsageSummary {
     max_snapshot_size_bytes: number;
     max_monthly_ingestions: number;
     max_storage_bytes: number;
+    allocated_storage_bytes?: number;
     max_concurrent_jobs: number;
   };
   usage: {
     repository_count: number;
     snapshot_count: number;
     stored_bytes: number;
+    reserved_bytes?: number;
+    storage_usage_percent?: number;
+    storage_limit_reached?: boolean;
     ingestion_operations: number;
     successful_ingestions: number;
     failed_ingestions: number;
@@ -1022,14 +1026,25 @@ export function SettingsPage() {
                     </p>
                   </div>
                   <div className="rounded-lg border border-border bg-muted/20 p-3">
-                    <p className="text-xs text-muted-foreground">Storage</p>
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs text-muted-foreground">Storage</p>
+                      {typeof usageQuery.data.usage.storage_usage_percent === "number" && (
+                        <span className="text-[11px] font-medium text-muted-foreground tabular-nums">
+                          {usageQuery.data.usage.storage_usage_percent}%
+                        </span>
+                      )}
+                    </div>
                     <p className="mt-1 text-sm font-semibold text-foreground">
                       {formatBytes(usageQuery.data.usage.stored_bytes)} /{" "}
-                      {formatBytes(usageQuery.data.limits.max_storage_bytes)}
+                      {formatBytes(
+                        usageQuery.data.limits.allocated_storage_bytes ??
+                          usageQuery.data.limits.max_storage_bytes
+                      )}
                     </p>
                     <p className="mt-0.5 text-[11px] text-muted-foreground">
                       Remaining:{" "}
                       {formatBytes(usageQuery.data.remaining.storage_bytes)}
+                      {usageQuery.data.usage.storage_limit_reached ? " · Limit reached" : ""}
                     </p>
                   </div>
                   <div className="rounded-lg border border-border bg-muted/20 p-3">

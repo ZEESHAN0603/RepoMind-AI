@@ -489,3 +489,132 @@ class SnapshotHistoryService:
             "deleted_snapshot_ids": deleted_ids,
             "failed_snapshot_ids": failed_ids,
         }
+
+    @classmethod
+    async def run_automatic_retention_sweep(
+        cls,
+        session: AsyncSession,
+        workspace_service: WorkspaceService,
+        *,
+        max_repos: Optional[int] = None,
+        now: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """
+        Scheduled worker-driven retention discovery and cleanup queueing.
+        Policy:
+        - Age is evaluated from snapshot completion time (`completed_at or created_at`)
+          against `SNAPSHOT_RETENTION_MAX_AGE_DAYS` (default 21 days).
+        - Protects latest completed snapshot, active preview snapshot without replacement,
+          and snapshots referenced by in-flight ingestion/analysis jobs.
+        - Never deletes the user's GitHub repository; only prunes expired stored snapshots.
+        - Uses FOR UPDATE SKIP LOCKED on PostgreSQL to prevent duplicate concurrent sweeps.
+        """
+        if not settings.SNAPSHOT_RETENTION_ENABLED:
+            return {
+                "enabled": False,
+                "repos_scanned": 0,
+                "expired_discovered": 0,
+                "cleanup_tasks_enqueued": 0,
+                "snapshots_deleted_db": 0,
+                "bytes_pending_reclaim": 0,
+            }
+
+        current_time = now or datetime.now(timezone.utc)
+        batch_limit = max_repos or settings.RETENTION_SWEEP_BATCH_SIZE
+        bind = session.get_bind()
+        is_postgres = bind is not None and bind.dialect.name == "postgresql"
+
+        repo_ids_stmt = (
+            select(Repository.id)
+            .join(RepositorySnapshot, RepositorySnapshot.repository_id == Repository.id)
+            .where(RepositorySnapshot.status == "completed")
+            .distinct()
+            .limit(batch_limit)
+        )
+        repo_ids = list((await session.execute(repo_ids_stmt)).scalars().all())
+
+        repos_scanned = 0
+        expired_discovered = 0
+        cleanup_tasks_enqueued = 0
+        snapshots_deleted_db = 0
+        bytes_pending_reclaim = 0
+
+        for repo_id in repo_ids:
+            repo_stmt = select(Repository).where(Repository.id == repo_id)
+            if is_postgres:
+                repo_stmt = repo_stmt.with_for_update(skip_locked=True)
+            repo = (await session.execute(repo_stmt)).scalar_one_or_none()
+            if repo is None:
+                continue
+
+            repos_scanned += 1
+            eval_res = await cls.evaluate_retention(session, repo.id, now=current_time)
+            eligible: List[RepositorySnapshot] = eval_res["eligible"]
+            if not eligible:
+                continue
+
+            expired_discovered += len(eligible)
+            for snap in eligible:
+                shared_res = await session.execute(
+                    select(func.count(RepositorySnapshot.id)).where(
+                        RepositorySnapshot.object_key == snap.object_key,
+                        RepositorySnapshot.id != snap.id,
+                        RepositorySnapshot.status == "completed",
+                    )
+                )
+                is_shared = int(shared_res.scalar_one() or 0) > 0
+                reclaimed = max(0, int(snap.archive_size_bytes or 0))
+
+                if not is_shared and workspace_service.object_storage.is_configured and snap.object_key:
+                    existing_task_res = await session.execute(
+                        select(StorageCleanupTask.id).where(
+                            StorageCleanupTask.repository_id == repo.id,
+                            StorageCleanupTask.object_key == snap.object_key,
+                            StorageCleanupTask.status.in_(("pending", "failed", "processing")),
+                        ).limit(1)
+                    )
+                    if existing_task_res.scalar_one_or_none() is None:
+                        session.add(
+                            StorageCleanupTask(
+                                user_id=snap.owner_id,
+                                repository_id=repo.id,
+                                object_key=snap.object_key,
+                                resource_type="snapshot",
+                                status="pending",
+                                bytes_reclaimed=reclaimed,
+                                usage_adjusted=False,
+                            )
+                        )
+                        cleanup_tasks_enqueued += 1
+                        bytes_pending_reclaim += reclaimed
+                elif not workspace_service.object_storage.is_configured and reclaimed > 0 and snap.owner_id:
+                    summary = await QuotaUsageService.get_or_create_summary(
+                        session, snap.owner_id, for_update=True
+                    )
+                    summary.snapshot_count = max(0, summary.snapshot_count - 1)
+                    summary.stored_bytes = max(0, summary.stored_bytes - reclaimed)
+
+                if repo.active_snapshot_id == snap.id:
+                    repo.active_snapshot_id = None
+                workspace_service.delete_snapshot_preview_workspace(
+                    snap.owner_id, repo.id, snap.id
+                )
+                await session.delete(snap)
+                snapshots_deleted_db += 1
+
+        await session.commit()
+        logger.info(
+            "Automatic retention sweep finished: repos=%d expired=%d enqueued=%d db_deleted=%d",
+            repos_scanned,
+            expired_discovered,
+            cleanup_tasks_enqueued,
+            snapshots_deleted_db,
+        )
+        return {
+            "enabled": True,
+            "repos_scanned": repos_scanned,
+            "expired_discovered": expired_discovered,
+            "cleanup_tasks_enqueued": cleanup_tasks_enqueued,
+            "snapshots_deleted_db": snapshots_deleted_db,
+            "bytes_pending_reclaim": bytes_pending_reclaim,
+        }

@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Send,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -33,6 +34,8 @@ import {
   clampPosition,
   getResponsivePanelSize,
   normalizeAssistantError,
+  prependUniqueConversation,
+  removeConversationFromList,
   resolveConversationsForRepo,
 } from "@/features/assistant/assistantUtils";
 import { getRepositoryRoute } from "@/constants/routes";
@@ -57,6 +60,7 @@ export function FloatingAssistant({
   const [promptInput, setPromptInput] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(
     null,
   );
@@ -215,32 +219,83 @@ export function FloatingAssistant({
     },
   });
 
-  const handleNewConversation = async () => {
-    try {
-      const newConv: AssistantConversation = assistantService.createConversation
-        ? await assistantService.createConversation(repositoryId)
-        : {
-            id: `conv-${repositoryId}-${Date.now()}`,
-            repositoryId,
-            title: "New repository inquiry",
-            updatedAt: new Date().toISOString(),
-            messages: [],
-          };
+  const createConvMutation = useMutation({
+    mutationFn: async () => {
+      if (assistantService.createConversation) {
+        return assistantService.createConversation(repositoryId);
+      }
+      return {
+        id: `conv-${repositoryId}-${Date.now()}`,
+        repositoryId,
+        title: "New repository inquiry",
+        updatedAt: new Date().toISOString(),
+        messages: [],
+      } satisfies AssistantConversation;
+    },
+    onSuccess: async (newConv) => {
+      await queryClient.cancelQueries({
+        queryKey: ["assistant-conversations", repositoryId],
+      });
       queryClient.setQueryData(
         ["assistant-conversations", repositoryId],
-        (old: AssistantConversation[] | undefined) => [
-          newConv,
-          ...(old ?? []).filter((c) => c.id !== newConv.id),
-        ],
+        (old: AssistantConversation[] | undefined) =>
+          prependUniqueConversation(old, newConv),
       );
       setActiveConvId(newConv.id);
       setSendError(null);
       setLastFailedPrompt(null);
-    } catch (err) {
+      setConfirmDeleteId(null);
+    },
+    onError: (err) => {
       toast.error(
         err instanceof Error ? err.message : "Unable to create conversation.",
       );
+    },
+  });
+
+  const deleteConvMutation = useMutation({
+    mutationFn: async (conversationId: string) => {
+      if (!assistantService.deleteConversation) {
+        throw new Error("Conversation deletion is not supported.");
+      }
+      await assistantService.deleteConversation(repositoryId, conversationId);
+      return conversationId;
+    },
+    onSuccess: async (deletedId) => {
+      await queryClient.cancelQueries({
+        queryKey: ["assistant-conversations", repositoryId],
+      });
+      let nextActive = activeConvId;
+      queryClient.setQueryData(
+        ["assistant-conversations", repositoryId],
+        (old: AssistantConversation[] | undefined) => {
+          const { nextConversations, nextActiveConvId } =
+            removeConversationFromList(old, deletedId, activeConvId);
+          nextActive = nextActiveConvId;
+          return nextConversations;
+        },
+      );
+      setActiveConvId(nextActive);
+      setConfirmDeleteId(null);
+      setSendError(null);
+      toast.success("Conversation deleted.");
+    },
+    onError: (err) => {
+      setConfirmDeleteId(null);
+      toast.error(
+        err instanceof Error ? err.message : "Unable to delete conversation.",
+      );
+    },
+  });
+
+  const handleNewConversation = () => {
+    if (createConvMutation.isPending) return;
+    if (activeConversation && activeConversation.messages.length === 0) {
+      setSendError(null);
+      setLastFailedPrompt(null);
+      return;
     }
+    createConvMutation.mutate();
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -362,6 +417,7 @@ export function FloatingAssistant({
             type="button"
             variant="ghost"
             size="icon-xs"
+            disabled={createConvMutation.isPending}
             onClick={handleNewConversation}
             title="New conversation"
             aria-label="New conversation"
@@ -397,20 +453,70 @@ export function FloatingAssistant({
       </div>
 
       {/* Conversation Switcher */}
-      {scopedConversations.length > 1 && (
-        <div className="shrink-0 border-b border-border bg-background/60 px-3 py-1.5">
-          <Select value={activeConvId} onValueChange={setActiveConvId}>
-            <SelectTrigger className="h-7 w-full text-xs">
-              <SelectValue placeholder="Select conversation" />
-            </SelectTrigger>
-            <SelectContent>
-              {scopedConversations.map((conv) => (
-                <SelectItem key={conv.id} value={conv.id} className="text-xs">
-                  <span className="truncate">{conv.title}</span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+      {scopedConversations.length > 0 && (
+        <div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-background/60 px-3 py-1.5">
+          {scopedConversations.length > 1 ? (
+            <Select
+              value={activeConvId}
+              onValueChange={(val) => {
+                setActiveConvId(val);
+                setConfirmDeleteId(null);
+              }}
+            >
+              <SelectTrigger className="h-7 flex-1 text-xs">
+                <SelectValue placeholder="Select conversation" />
+              </SelectTrigger>
+              <SelectContent>
+                {scopedConversations.map((conv) => (
+                  <SelectItem key={conv.id} value={conv.id} className="text-xs">
+                    <span className="truncate">{conv.title}</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+              {activeConversation?.title}
+            </span>
+          )}
+          {activeConversation && (
+            confirmDeleteId === activeConversation.id ? (
+              <div className="flex items-center gap-1 shrink-0">
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="xs"
+                  disabled={deleteConvMutation.isPending}
+                  onClick={() => deleteConvMutation.mutate(activeConversation.id)}
+                  className="h-6 px-1.5 text-[10px]"
+                >
+                  {deleteConvMutation.isPending ? "..." : "Delete"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={deleteConvMutation.isPending}
+                  onClick={() => setConfirmDeleteId(null)}
+                  className="h-6 px-1.5 text-[10px]"
+                >
+                  Cancel
+                </Button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label="Delete active conversation"
+                title="Delete conversation"
+                onClick={() => setConfirmDeleteId(activeConversation.id)}
+                className="h-6 w-6 shrink-0 text-muted-foreground hover:text-destructive"
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+            )
+          )}
         </div>
       )}
 

@@ -114,7 +114,7 @@ export function DashboardPage() {
   const isLoading = summaryQuery.isLoading || reposQuery.isLoading;
   const summary = summaryQuery.data;
   const repositories = (reposQuery.data ?? []).filter((r) => !r.isArchived);
-  const featuredRepoId = repositories[0]?.id ?? 'repo-cloud-gateway';
+  const featuredRepoId = repositories[0]?.id ?? null;
 
   return (
     <PageFadeIn className="space-y-6">
@@ -129,18 +129,22 @@ export function DashboardPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button asChild variant="outline" size="sm" className="whitespace-nowrap">
-            <Link to={getRepositoryRoute(featuredRepoId, 'execution')}>
-              <Activity className="mr-1.5 size-3.5 text-primary" />
-              Execution Tracer
-            </Link>
-          </Button>
-          <Button asChild variant="outline" size="sm" className="whitespace-nowrap">
-            <Link to={getRepositoryRoute(featuredRepoId, 'dependencies')}>
-              <Share2 className="mr-1.5 size-3.5 text-primary" />
-              Dependencies
-            </Link>
-          </Button>
+          {featuredRepoId && (
+            <>
+              <Button asChild variant="outline" size="sm" className="whitespace-nowrap">
+                <Link to={getRepositoryRoute(featuredRepoId, 'execution')}>
+                  <Activity className="mr-1.5 size-3.5 text-primary" />
+                  Execution Tracer
+                </Link>
+              </Button>
+              <Button asChild variant="outline" size="sm" className="whitespace-nowrap">
+                <Link to={getRepositoryRoute(featuredRepoId, 'dependencies')}>
+                  <Share2 className="mr-1.5 size-3.5 text-primary" />
+                  Dependencies
+                </Link>
+              </Button>
+            </>
+          )}
           <Button asChild size="sm" className="w-fit whitespace-nowrap shrink-0">
             <Link to={APP_ROUTES.REPOSITORIES_ADD}>
               <Plus className="mr-1.5 size-4" />

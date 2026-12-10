@@ -441,6 +441,17 @@ class WorkspaceService:
                 await session.flush()
                 return existing
 
+        reservation = None
+        if self.object_storage.is_configured:
+            from app.services.usage_service import QuotaUsageService
+            reservation = await QuotaUsageService.reserve_storage_bytes(
+                session,
+                user_id=user_id,
+                repository_id=repository_id,
+                object_key=object_key,
+                requested_bytes=int(manifest["archive_size_bytes"] or 0),
+            )
+
         snap_record = RepositorySnapshot(
             repository_id=repository_id,
             owner_id=user_id,
@@ -473,17 +484,36 @@ class WorkspaceService:
         if not self.object_storage.is_configured:
             return snap_record
 
-        result = await self.object_storage.upload_verified_snapshot(
-            user_id=user_id,
-            repository_id=repository_id,
-            source_dir=snap_path,
-            snapshot_id=effective_snap_id,
-        )
+        try:
+            result = await self.object_storage.upload_verified_snapshot(
+                user_id=user_id,
+                repository_id=repository_id,
+                source_dir=snap_path,
+                snapshot_id=effective_snap_id,
+            )
+        except Exception as upload_exc:
+            if reservation is not None:
+                from app.services.usage_service import QuotaUsageService
+                await QuotaUsageService.release_storage_reservation(session, reservation.id)
+            snap_record.status = "failed"
+            snap_record.error_message = str(upload_exc)[:500]
+            await session.flush()
+            raise
+
+        from app.services.usage_service import QuotaUsageService
         if result.get("verified"):
             snap_record.status = "completed"
             snap_record.error_message = None
             snap_record.completed_at = datetime.now(timezone.utc)
+            if reservation is not None:
+                await QuotaUsageService.commit_storage_reservation(
+                    session,
+                    reservation.id,
+                    int(snap_record.archive_size_bytes or 0),
+                )
         else:
+            if reservation is not None:
+                await QuotaUsageService.release_storage_reservation(session, reservation.id)
             snap_record.status = "failed"
             snap_record.error_message = str(result.get("error") or "Snapshot upload verification failed")[:500]
         await session.flush()

@@ -1,5 +1,6 @@
-from typing import List, Optional
-from sqlalchemy import delete, select
+from typing import List, Optional, Set, Tuple
+from sqlalchemy import delete, exists, select
+from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.repository_branch import RepositoryBranch
@@ -33,6 +34,51 @@ class FileRepository:
         )
         result = await self.session.execute(query)
         return list(result.scalars().all())
+
+    async def list_files_by_max_depth(
+        self, repo_id: str, max_depth: int
+    ) -> Tuple[List[RepositoryFile], Set[str]]:
+        """
+        Fetches repository files/folders up to max_depth in SQL without loading
+        deep files, and identifies boundary folders that have deeper children.
+        """
+        deeper_pattern = "/".join(["%"] * (max_depth + 1))
+        query = (
+            select(RepositoryFile)
+            .where(
+                RepositoryFile.repository_id == repo_id,
+                ~RepositoryFile.path.like(deeper_pattern),
+            )
+            .order_by(RepositoryFile.path.asc())
+        )
+        result = await self.session.execute(query)
+        files = list(result.scalars().all())
+
+        boundary_folders = [
+            (f.path or "").replace("\\", "/").strip("/")
+            for f in files
+            if f.file_type == "folder"
+            and len((f.path or "").replace("\\", "/").strip("/").split("/")) == max_depth
+        ]
+        folder_paths_with_children: Set[str] = set()
+        if boundary_folders:
+            child_alias = aliased(RepositoryFile)
+            child_exists = exists().where(
+                child_alias.repository_id == repo_id,
+                child_alias.path.like(RepositoryFile.path + "/%"),
+            )
+            deep_query = select(RepositoryFile.path).where(
+                RepositoryFile.repository_id == repo_id,
+                RepositoryFile.file_type == "folder",
+                RepositoryFile.path.in_(boundary_folders),
+                child_exists,
+            )
+            deep_res = await self.session.execute(deep_query)
+            folder_paths_with_children = {
+                (p or "").replace("\\", "/").strip("/") for p in deep_res.scalars().all()
+            }
+
+        return files, folder_paths_with_children
 
     async def list_files_by_prefix(self, repo_id: str, prefix: str) -> List[RepositoryFile]:
         escaped = (

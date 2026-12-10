@@ -5,7 +5,7 @@ services:
     rootDir: backend
     plan: free
     buildCommand: pip install -r requirements.txt && alembic upgrade head
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers
     healthCheckPath: /api/v1/health
     envVars:
       - key: APP_NAME
@@ -19,6 +19,22 @@ services:
       - key: SUPABASE_URL
         sync: false
       - key: JWT_SECRET
+        sync: false
+      - key: GITHUB_TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: OPS_HEALTH_TOKEN
+        sync: false
+      - key: GITHUB_APP_ID
+        sync: false
+      - key: GITHUB_APP_SLUG
+        sync: false
+      - key: GITHUB_PRIVATE_KEY
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: JWT_SECRET
         generateValue: true
       - key: JWT_ALGORITHM
         value: HS256
@@ -27,8 +43,12 @@ services:
       - key: REFRESH_TOKEN_EXPIRE_DAYS
         value: "7"
       - key: ALLOWED_ORIGINS
-        value: '["https://repomind-ai-beta.vercel.app","https://repomind.vercel.app","http://localhost:5173","http://localhost:3000"]'
+        value: '["https://repomind-ai-beta.vercel.app","https://repomind.vercel.app"]'
       - key: ALLOWED_HOSTS
+        sync: false
+      - key: TRUSTED_PROXY_IPS
+        sync: false
+      - key: OPS_HEALTH_TOKEN
         sync: false
       - key: NVIDIA_API_KEY
         sync: false
@@ -68,3 +88,52 @@ services:
         sync: false
       - key: B2_KEY_PREFIX
         value: repomind
+
+  - type: worker
+    name: repomind-worker
+    runtime: python
+    rootDir: backend
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m app.worker
+    envVars:
+      - key: APP_NAME
+        value: RepoMind
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: GITHUB_TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: OPS_HEALTH_TOKEN
+        sync: false
+      - key: GITHUB_APP_ID
+        sync: false
+      - key: GITHUB_APP_SLUG
+        sync: false
+      - key: GITHUB_PRIVATE_KEY
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: B2_ENDPOINT_URL
+        sync: false
+      - key: B2_REGION
+        value: us-west-004
+      - key: B2_BUCKET_NAME
+        sync: false
+      - key: B2_KEY_ID
+        sync: false
+      - key: B2_APPLICATION_KEY
+        sync: false
+      - key: B2_KEY_PREFIX
+        value: repomind
+      - key: SNAPSHOT_RETENTION_ENABLED
+        value: "true"
+      - key: SNAPSHOT_RETENTION_MAX_AGE_DAYS
+        value: "21"

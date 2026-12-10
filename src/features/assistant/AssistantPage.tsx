@@ -9,6 +9,7 @@ import {
   MessageSquarePlus,
   Send,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -24,6 +25,8 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   normalizeAssistantError,
+  prependUniqueConversation,
+  removeConversationFromList,
   resolveConversationsForRepo,
 } from '@/features/assistant/assistantUtils';
 import { getRepositoryRoute } from '@/constants/routes';
@@ -41,7 +44,9 @@ export function AssistantPage() {
   const [sendError, setSendError] = useState<string | null>(null);
   const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const promptInputRef = useRef<HTMLInputElement>(null);
 
   const repoQuery = useQuery({
     queryKey: ['repository', id],
@@ -62,6 +67,7 @@ export function AssistantPage() {
     setActiveConvId('');
     setSendError(null);
     setLastFailedPrompt(null);
+    setConfirmDeleteId(null);
   }, [id]);
 
   const scopedConversations = resolveConversationsForRepo(convQuery.data, id);
@@ -82,6 +88,76 @@ export function AssistantPage() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeConversation?.messages.length]);
 
+  const createConvMutation = useMutation({
+    mutationFn: async () => {
+      if (assistantService.createConversation) {
+        return assistantService.createConversation(id);
+      }
+      return {
+        id: `conv-${id}-${Date.now()}`,
+        repositoryId: id,
+        title: 'New repository inquiry',
+        updatedAt: new Date().toISOString(),
+        messages: [],
+      } satisfies AssistantConversation;
+    },
+    onSuccess: async (newConv) => {
+      await queryClient.cancelQueries({
+        queryKey: ['assistant-conversations', id],
+      });
+      queryClient.setQueryData(
+        ['assistant-conversations', id],
+        (old: AssistantConversation[] | undefined) =>
+          prependUniqueConversation(old, newConv)
+      );
+      setActiveConvId(newConv.id);
+      setSendError(null);
+      setLastFailedPrompt(null);
+      setConfirmDeleteId(null);
+      promptInputRef.current?.focus();
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof Error ? err.message : 'Unable to create conversation.'
+      );
+    },
+  });
+
+  const deleteConvMutation = useMutation({
+    mutationFn: async (conversationId: string) => {
+      if (!assistantService.deleteConversation) {
+        throw new Error('Conversation deletion is not supported.');
+      }
+      await assistantService.deleteConversation(id, conversationId);
+      return conversationId;
+    },
+    onSuccess: async (deletedId) => {
+      await queryClient.cancelQueries({
+        queryKey: ['assistant-conversations', id],
+      });
+      let nextActive = activeConvId;
+      queryClient.setQueryData(
+        ['assistant-conversations', id],
+        (old: AssistantConversation[] | undefined) => {
+          const { nextConversations, nextActiveConvId } =
+            removeConversationFromList(old, deletedId, activeConvId);
+          nextActive = nextActiveConvId;
+          return nextConversations;
+        }
+      );
+      setActiveConvId(nextActive);
+      setConfirmDeleteId(null);
+      setSendError(null);
+      toast.success('Conversation deleted.');
+    },
+    onError: (err) => {
+      setConfirmDeleteId(null);
+      toast.error(
+        err instanceof Error ? err.message : 'Unable to delete conversation.'
+      );
+    },
+  });
+
   const sendMutation = useMutation({
     mutationFn: async (text: string) => {
       let convId = activeConvId;
@@ -94,12 +170,54 @@ export function AssistantPage() {
         }
         setActiveConvId(convId);
       }
-      return assistantService.sendMessage(id, convId, text);
+      const reply = await assistantService.sendMessage(id, convId, text);
+      return { convId, text, reply };
     },
-    onSuccess: () => {
+    onSuccess: async ({ convId, text, reply }) => {
       setSendError(null);
       setLastFailedPrompt(null);
       setPromptInput('');
+      await queryClient.cancelQueries({
+        queryKey: ['assistant-conversations', id],
+      });
+      queryClient.setQueryData(
+        ['assistant-conversations', id],
+        (old: AssistantConversation[] | undefined) => {
+          const list = old ?? [];
+          const userTurn = {
+            id: `user-${Date.now()}`,
+            role: 'user' as const,
+            content: text,
+            timestamp: new Date().toISOString(),
+          };
+          const existing = list.find((c) => c.id === convId);
+          if (existing) {
+            return list.map((c) =>
+              c.id === convId
+                ? {
+                    ...c,
+                    title:
+                      c.title === 'New repository inquiry' && c.messages.length === 0
+                        ? text.slice(0, 45) + (text.length > 45 ? '...' : '')
+                        : c.title,
+                    updatedAt: reply.timestamp || new Date().toISOString(),
+                    messages: [...c.messages, userTurn, reply],
+                  }
+                : c
+            );
+          }
+          return [
+            {
+              id: convId,
+              repositoryId: id,
+              title: text.slice(0, 45) + (text.length > 45 ? '...' : ''),
+              updatedAt: reply.timestamp || new Date().toISOString(),
+              messages: [userTurn, reply],
+            },
+            ...list,
+          ];
+        }
+      );
       queryClient.invalidateQueries({
         queryKey: ['assistant-conversations', id],
       });
@@ -110,32 +228,15 @@ export function AssistantPage() {
     },
   });
 
-  const handleNewConversation = async () => {
-    try {
-      const newConv: AssistantConversation = assistantService.createConversation
-        ? await assistantService.createConversation(id)
-        : {
-            id: `conv-${id}-${Date.now()}`,
-            repositoryId: id,
-            title: 'New repository inquiry',
-            updatedAt: new Date().toISOString(),
-            messages: [],
-          };
-      queryClient.setQueryData(
-        ['assistant-conversations', id],
-        (old: AssistantConversation[] | undefined) => [
-          newConv,
-          ...(old ?? []).filter((c) => c.id !== newConv.id),
-        ]
-      );
-      setActiveConvId(newConv.id);
+  const handleNewConversation = () => {
+    if (createConvMutation.isPending) return;
+    if (activeConversation && activeConversation.messages.length === 0) {
       setSendError(null);
       setLastFailedPrompt(null);
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : 'Unable to create conversation.'
-      );
+      promptInputRef.current?.focus();
+      return;
     }
+    createConvMutation.mutate();
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -181,10 +282,15 @@ export function AssistantPage() {
           type="button"
           variant="outline"
           size="sm"
+          disabled={createConvMutation.isPending}
           onClick={handleNewConversation}
           className="w-fit whitespace-nowrap shrink-0"
         >
-          <MessageSquarePlus className="mr-1.5 size-4" />
+          {createConvMutation.isPending ? (
+            <Loader2 className="mr-1.5 size-4 animate-spin" />
+          ) : (
+            <MessageSquarePlus className="mr-1.5 size-4" />
+          )}
           New Conversation
         </Button>
       </div>
@@ -211,27 +317,78 @@ export function AssistantPage() {
             </p>
             {convQuery.isLoading ? (
               <Skeleton className="h-20 w-full" />
+            ) : scopedConversations.length === 0 ? (
+              <p className="px-2 py-3 text-xs text-muted-foreground">
+                No conversations yet. Start a new inquiry.
+              </p>
             ) : (
-              convQuery.data?.map((conv) => (
-                <button
+              scopedConversations.map((conv) => (
+                <div
                   key={conv.id}
-                  type="button"
-                  onClick={() => {
-                    setActiveConvId(conv.id);
-                    setSendError(null);
-                  }}
                   className={cn(
-                    'w-full rounded-md px-2.5 py-2 text-left text-xs transition-colors',
+                    'group flex items-center gap-1 rounded-md px-1.5 py-1 transition-colors',
                     conv.id === activeConvId
-                      ? 'bg-accent text-accent-foreground font-medium'
+                      ? 'bg-accent text-accent-foreground'
                       : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                   )}
                 >
-                  <p className="truncate">{conv.title}</p>
-                  <p className="mt-0.5 text-[11px] opacity-75 tabular-nums">
-                    {formatRelativeTime(conv.updatedAt)}
-                  </p>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveConvId(conv.id);
+                      setConfirmDeleteId(null);
+                      setSendError(null);
+                    }}
+                    className={cn(
+                      'min-w-0 flex-1 rounded px-1 py-1 text-left text-xs',
+                      conv.id === activeConvId && 'font-medium'
+                    )}
+                  >
+                    <p className="truncate">{conv.title}</p>
+                    <p className="mt-0.5 text-[11px] opacity-75 tabular-nums">
+                      {formatRelativeTime(conv.updatedAt)}
+                    </p>
+                  </button>
+                  {confirmDeleteId === conv.id ? (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="xs"
+                        disabled={deleteConvMutation.isPending}
+                        onClick={() => deleteConvMutation.mutate(conv.id)}
+                        className="h-6 px-1.5 text-[10px]"
+                      >
+                        {deleteConvMutation.isPending ? '...' : 'Delete'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={deleteConvMutation.isPending}
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="h-6 px-1.5 text-[10px]"
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={`Delete conversation ${conv.title}`}
+                      title="Delete conversation"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmDeleteId(conv.id);
+                      }}
+                      className="h-6 w-6 shrink-0 text-muted-foreground hover:text-destructive"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  )}
+                </div>
               ))
             )}
           </div>
@@ -420,6 +577,7 @@ export function AssistantPage() {
 
             <form onSubmit={handleSubmit} className="flex items-center gap-2">
               <Input
+                ref={promptInputRef}
                 value={promptInput}
                 onChange={(e) => setPromptInput(e.target.value)}
                 placeholder="Ask about architecture, auth flow, circular imports, or modules..."

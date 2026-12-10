@@ -18,6 +18,7 @@ from app.models.operational_state import WorkerHeartbeat
 from app.repositories.ingestion_job_repository import IngestionJobRepository
 from app.services.ingestion_service import IngestionService
 from app.services.rate_limit_service import DistributedRateLimiter
+from app.services.snapshot_history_service import SnapshotHistoryService
 from app.services.storage_cleanup_service import StorageCleanupService
 
 
@@ -123,6 +124,18 @@ class IngestionWorker:
                 self.ingestion_service.workspace_service.object_storage,
             )
 
+    async def run_retention_sweep_if_enabled(self) -> Optional[Dict[str, Any]]:
+        if not settings.SNAPSHOT_RETENTION_ENABLED:
+            return None
+        async with db_session_module.async_session_maker() as session:
+            retention_res = await SnapshotHistoryService.run_automatic_retention_sweep(
+                session,
+                self.ingestion_service.workspace_service,
+            )
+        if settings.CLEANUP_SWEEP_ENABLED:
+            await self.run_cleanup_sweep_if_enabled()
+        return retention_res
+
     async def run_rate_limit_cleanup_if_enabled(self) -> int:
         if not settings.RATE_LIMIT_BUCKET_CLEANUP_ENABLED or not settings.RATE_LIMIT_ENABLED:
             return 0
@@ -220,6 +233,8 @@ class IngestionWorker:
                 if iterations % 10 == 0:
                     await self.run_cleanup_sweep_if_enabled()
                     await self.run_rate_limit_cleanup_if_enabled()
+                if iterations == 1 or iterations % max(1, settings.RETENTION_SWEEP_INTERVAL_TICKS) == 0:
+                    await self.run_retention_sweep_if_enabled()
                 if claimed_id is None and not self.shutdown_requested:
                     await asyncio.sleep(self.poll_interval_seconds)
         finally:

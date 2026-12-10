@@ -190,4 +190,33 @@ export const mockAssistantService: AssistantService = {
     conversationsStore[repositoryId] = list;
     return structuredClone(assistantMsg);
   },
+
+  async createConversation(
+    repositoryId: string,
+    title?: string
+  ): Promise<AssistantConversation> {
+    await simulateNetworkDelay(120);
+    const list =
+      conversationsStore[repositoryId] ?? createInitialConversations(repositoryId);
+    const created: AssistantConversation = {
+      id: `conv-${repositoryId}-${Date.now()}`,
+      repositoryId,
+      title: title || 'New repository inquiry',
+      updatedAt: new Date().toISOString(),
+      messages: [],
+    };
+    list.unshift(created);
+    conversationsStore[repositoryId] = list;
+    return structuredClone(created);
+  },
+
+  async deleteConversation(
+    repositoryId: string,
+    conversationId: string
+  ): Promise<void> {
+    await simulateNetworkDelay(120);
+    const list =
+      conversationsStore[repositoryId] ?? createInitialConversations(repositoryId);
+    conversationsStore[repositoryId] = list.filter((c) => c.id !== conversationId);
+  },
 };

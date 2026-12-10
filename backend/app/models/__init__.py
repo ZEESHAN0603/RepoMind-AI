@@ -35,7 +35,7 @@ from app.models.version_symbol_change import VersionSymbolChange
 from app.models.version_impact_record import VersionImpactRecord
 from app.models.repository_document import RepositoryDocument, RepositoryDocumentVersion
 from app.models.token import RefreshToken
-from app.models.usage_tracking import StorageCleanupTask, UserUsagePeriod, UserUsageSummary
+from app.models.usage_tracking import StorageCleanupTask, StorageReservation, UserUsagePeriod, UserUsageSummary
 from app.models.user import User
 
 __all__ = [

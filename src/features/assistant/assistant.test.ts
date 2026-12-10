@@ -4,6 +4,8 @@ import {
   clampPosition,
   getResponsivePanelSize,
   normalizeAssistantError,
+  prependUniqueConversation,
+  removeConversationFromList,
   resolveConversationsForRepo,
 } from '@/features/assistant/assistantUtils';
 import type { AssistantConversation } from '@/types/assistant';
@@ -48,4 +50,34 @@ test('normalizeAssistantError formats provider errors for retry UI', () => {
     normalizeAssistantError('unknown'),
     'Failed to generate assistant response. Please try again.'
   );
+});
+
+test('prependUniqueConversation avoids duplicate conversations on repeated creation', () => {
+  const c1 = makeConv('c1', 'repo-1');
+  const c2 = makeConv('c2', 'repo-1');
+  const afterFirst = prependUniqueConversation([c1], c2);
+  assert.deepEqual(afterFirst.map((c) => c.id), ['c2', 'c1']);
+
+  const afterDup = prependUniqueConversation(afterFirst, c2);
+  assert.deepEqual(afterDup.map((c) => c.id), ['c2', 'c1']);
+});
+
+test('removeConversationFromList updates active conversation or falls back to empty', () => {
+  const c1 = makeConv('c1', 'repo-1');
+  const c2 = makeConv('c2', 'repo-1');
+
+  // Deleting active conversation selects next available
+  const res1 = removeConversationFromList([c1, c2], 'c1', 'c1');
+  assert.deepEqual(res1.nextConversations.map((c) => c.id), ['c2']);
+  assert.equal(res1.nextActiveConvId, 'c2');
+
+  // Deleting non-active conversation preserves active selection
+  const res2 = removeConversationFromList([c1, c2], 'c2', 'c1');
+  assert.deepEqual(res2.nextConversations.map((c) => c.id), ['c1']);
+  assert.equal(res2.nextActiveConvId, 'c1');
+
+  // Deleting last conversation returns empty active ID
+  const res3 = removeConversationFromList([c1], 'c1', 'c1');
+  assert.equal(res3.nextConversations.length, 0);
+  assert.equal(res3.nextActiveConvId, '');
 });

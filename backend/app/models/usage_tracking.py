@@ -82,3 +82,29 @@ class StorageCleanupTask(Base, TimestampMixin):
     usage_adjusted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     last_error: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class StorageReservation(Base, TimestampMixin):
+    """Transactional upload reservation to enforce global and per-user storage budgets concurrently."""
+
+    __tablename__ = "storage_reservations"
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid.uuid4()),
+        index=True,
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    repository_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    object_key: Mapped[str] = mapped_column(String(500), nullable=False, index=True)
+    reserved_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    committed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

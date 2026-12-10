@@ -38,6 +38,25 @@ export class ApiAssistantService implements AssistantService {
     return await res.json();
   }
 
+  async deleteConversation(
+    repositoryId: string,
+    conversationId: string
+  ): Promise<void> {
+    const res = await apiFetch(
+      `/repositories/${repositoryId}/conversations/${conversationId}`,
+      { method: 'DELETE' }
+    );
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      throw new Error(
+        errJson?.detail ||
+          errJson?.error?.message ||
+          `Failed to delete conversation: HTTP ${res.status}`
+      );
+    }
+  }
+
   async getSuggestedQuestions(repositoryId: string): Promise<string[]> {
     const res = await apiFetch(`/repositories/${repositoryId}/chat/suggestions`);
     if (!res.ok) {
