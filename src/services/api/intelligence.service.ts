@@ -109,6 +109,10 @@ export interface AssistantService {
     repositoryId: string,
     title?: string
   ): Promise<AssistantConversation>;
+  deleteConversation?(
+    repositoryId: string,
+    conversationId: string
+  ): Promise<void>;
   getSuggestedQuestions(repositoryId: string): Promise<string[]>;
   sendMessage(
     repositoryId: string,

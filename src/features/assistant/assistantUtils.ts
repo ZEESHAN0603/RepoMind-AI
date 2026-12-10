@@ -67,3 +67,29 @@ export function normalizeAssistantError(err: unknown): string {
   }
   return 'Failed to generate assistant response. Please try again.';
 }
+
+/**
+ * Prepends a newly created conversation without duplicating an existing ID.
+ */
+export function prependUniqueConversation(
+  conversations: ReadonlyArray<AssistantConversation> | undefined,
+  newConv: AssistantConversation
+): AssistantConversation[] {
+  return [newConv, ...(conversations ?? []).filter((c) => c.id !== newConv.id)];
+}
+
+/**
+ * Removes a deleted conversation and computes the next active conversation ID.
+ */
+export function removeConversationFromList(
+  conversations: ReadonlyArray<AssistantConversation> | undefined,
+  deletedId: string,
+  currentActiveId: string
+): { nextConversations: AssistantConversation[]; nextActiveConvId: string } {
+  const nextConversations = (conversations ?? []).filter((c) => c.id !== deletedId);
+  const nextActiveConvId =
+    currentActiveId === deletedId
+      ? (nextConversations[0]?.id ?? '')
+      : currentActiveId;
+  return { nextConversations, nextActiveConvId };
+}

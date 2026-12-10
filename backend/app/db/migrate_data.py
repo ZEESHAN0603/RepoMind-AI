@@ -42,6 +42,7 @@ MIGRATION_TABLE_ORDER: List[str] = [
     "user_usage_summaries",
     "user_usage_periods",
     "storage_cleanup_tasks",
+    "storage_reservations",
     "rate_limit_buckets",
     "github_oauth_nonces",
     "github_webhook_deliveries",

@@ -133,6 +133,7 @@ def test_alembic_migration_chain_and_head():
     assert "k6f7a8b9c0d1" in revisions, "Snapshot history & retention migration k6f7a8b9c0d1 must exist"
     assert "l7a8b9c0d1e2" in revisions, "B8 monitoring/rate-limit/shared-state migration l7a8b9c0d1e2 must exist"
     assert "m8b9c0d1e2f3" in revisions, "Phase 3 object_key index migration m8b9c0d1e2f3 must exist"
-    assert current == "m8b9c0d1e2f3", f"Expected head revision to be m8b9c0d1e2f3, got {current}"
+    assert "n9c0d1e2f3a4" in revisions, "B13 storage_reservations migration n9c0d1e2f3a4 must exist"
+    assert current == "n9c0d1e2f3a4", f"Expected head revision to be n9c0d1e2f3a4, got {current}"
 
 

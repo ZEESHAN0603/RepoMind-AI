@@ -78,32 +78,7 @@ interface NotificationItem {
   href: string;
 }
 
-const INITIAL_NOTIFICATIONS: NotificationItem[] = [
-  {
-    id: 'notif-1',
-    title: 'Sample analysis completed',
-    detail: 'acme-platform/cloud-gateway finished indexing 142 files.',
-    time: '35m ago',
-    read: false,
-    href: getRepositoryRoute('repo-cloud-gateway'),
-  },
-  {
-    id: 'notif-2',
-    title: 'New commits available',
-    detail: 'cloud-gateway has 1 pending commit ready for incremental diff.',
-    time: '55m ago',
-    read: false,
-    href: getRepositoryRoute('repo-cloud-gateway', 'updates'),
-  },
-  {
-    id: 'notif-3',
-    title: 'Circular dependency flagged',
-    detail: '2 sample import cycles detected in cloud-gateway.',
-    time: '2h ago',
-    read: true,
-    href: getRepositoryRoute('repo-cloud-gateway', 'dependencies'),
-  },
-];
+const INITIAL_NOTIFICATIONS: NotificationItem[] = [];
 
 export function AppShell() {
   const { id: routeRepoId } = useParams<{ id?: string }>();

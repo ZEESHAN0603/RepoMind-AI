@@ -3,6 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.ingestion_job import RepositoryIngestionJob
 from app.models.repository import Repository
 
 
@@ -39,6 +40,31 @@ class RepositoryRepository:
                 selectinload(Repository.ingestion_jobs),
             )
             .where(Repository.id == repo_id)
+        )
+        result = await self.session.execute(query)
+        return result.scalar_one_or_none()
+
+    async def get_overview_details(self, repo_id: str) -> Optional[Repository]:
+        """Loads repository metadata for overview without fetching all historical ingestion jobs."""
+        query = (
+            select(Repository)
+            .options(
+                selectinload(Repository.branches),
+                selectinload(Repository.languages),
+                selectinload(Repository.manifests),
+            )
+            .where(Repository.id == repo_id)
+        )
+        result = await self.session.execute(query)
+        return result.scalar_one_or_none()
+
+    async def get_latest_ingestion_job(self, repo_id: str) -> Optional[RepositoryIngestionJob]:
+        """Fetches only the most recent ingestion job for a repository."""
+        query = (
+            select(RepositoryIngestionJob)
+            .where(RepositoryIngestionJob.repository_id == repo_id)
+            .order_by(RepositoryIngestionJob.created_at.desc())
+            .limit(1)
         )
         result = await self.session.execute(query)
         return result.scalar_one_or_none()

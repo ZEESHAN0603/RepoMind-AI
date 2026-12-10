@@ -131,11 +131,15 @@ class Settings(BaseSettings):
     INGESTION_INLINE_FALLBACK: bool = True
 
     # Per-User Quotas & Usage Limits
+    # Shared Global Storage Budget & Dynamic Per-User Quotas
+    GLOBAL_STORAGE_BUDGET_BYTES: int = 10737418240  # 10 GiB shared application storage budget
+    QUOTA_USER_MAX_SHARE_RATIO: float = 0.5  # Max share of global budget one user can consume
+    STORAGE_RESERVATION_TTL_SECONDS: int = 1800  # 30 min TTL for pending upload reservations
     QUOTA_MAX_REPOSITORIES: int = 20
     QUOTA_MAX_REPOSITORY_SIZE_BYTES: int = 262144000  # 250 MB
     QUOTA_MAX_SNAPSHOT_SIZE_BYTES: int = 104857600  # 100 MB
     QUOTA_MAX_MONTHLY_INGESTIONS: int = 100
-    QUOTA_MAX_STORAGE_BYTES: int = 1073741824  # 1 GB
+    QUOTA_MAX_STORAGE_BYTES: int = 1073741824  # 1 GB per-user ceiling
     QUOTA_MAX_CONCURRENT_JOBS: int = 3
 
     # Durable Object Storage (Backblaze B2 / S3-compatible)
@@ -149,7 +153,9 @@ class Settings(BaseSettings):
     B2_MAX_SNAPSHOT_SIZE_BYTES: int = 104857600  # 100 MB per snapshot archive
     SNAPSHOT_RETENTION_ENABLED: bool = True
     SNAPSHOT_RETENTION_MAX_COUNT: int = 10
-    SNAPSHOT_RETENTION_MAX_AGE_DAYS: int = 90
+    SNAPSHOT_RETENTION_MAX_AGE_DAYS: int = 21
+    RETENTION_SWEEP_BATCH_SIZE: int = 50
+    RETENTION_SWEEP_INTERVAL_TICKS: int = 30
     B2_MAX_RETRIES: int = 3
     B2_RETRY_BASE_DELAY_SECONDS: float = 0.5
     B2_RETRY_MAX_DELAY_SECONDS: float = 10.0

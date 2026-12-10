@@ -553,25 +553,17 @@ async def get_repository_file_tree(
             scoped_files = await file_repo.list_files_by_repo(repository_id)
         return DiscoveryService.build_children_from_files(scoped_files, normalized_parent)
 
-    files = await file_repo.list_files_by_repo(repository_id)
-    folder_paths_with_children: Optional[set[str]] = None
     if max_depth is not None:
-        folder_paths_with_children = set()
-        filtered_files = []
-        for f in files:
-            parts = (f.path or "").replace("\\", "/").strip("/").split("/")
-            if len(parts) <= max_depth:
-                filtered_files.append(f)
-            else:
-                # Mark ancestor folders within max_depth as having deeper children
-                for depth_idx in range(1, min(len(parts), max_depth + 1)):
-                    folder_paths_with_children.add("/".join(parts[:depth_idx]))
-        files = filtered_files
-    tree = DiscoveryService.build_tree_from_files(
-        files,
-        folder_paths_with_children=folder_paths_with_children,
-    )
-    return tree
+        files, folder_paths_with_children = await file_repo.list_files_by_max_depth(
+            repository_id, max_depth
+        )
+        return DiscoveryService.build_tree_from_files(
+            files,
+            folder_paths_with_children=folder_paths_with_children,
+        )
+
+    files = await file_repo.list_files_by_repo(repository_id)
+    return DiscoveryService.build_tree_from_files(files)
 
 
 @router.get(
@@ -860,7 +852,7 @@ async def get_repository_overview(
     db: AsyncSession = Depends(get_db),
 ) -> RepositoryOverviewResponse:
     repo_repository = RepositoryRepository(db)
-    repo = await repo_repository.get_with_details(repository_id)
+    repo = await repo_repository.get_overview_details(repository_id)
     if not repo:
         raise NotFoundException("Repository not found")
     if repo.owner_id != current_user.id:
@@ -869,12 +861,7 @@ async def get_repository_overview(
     branches = sorted(repo.branches or [], key=lambda b: b.name)
     languages = sorted(repo.languages or [], key=lambda l: l.percentage, reverse=True)
     manifests = sorted(repo.manifests or [], key=lambda m: m.file_path)
-    jobs = sorted(
-        repo.ingestion_jobs or [],
-        key=lambda j: j.created_at,
-        reverse=True,
-    )
-    latest_job = jobs[0] if jobs else None
+    latest_job = await repo_repository.get_latest_ingestion_job(repository_id)
 
     manifest_responses = []
     for m in manifests:

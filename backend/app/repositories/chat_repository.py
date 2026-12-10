@@ -47,6 +47,9 @@ class ChatRepository:
 
     async def delete_conversation(self, conversation_id: str) -> None:
         await self.session.execute(
+            delete(ChatMessage).where(ChatMessage.conversation_id == conversation_id)
+        )
+        await self.session.execute(
             delete(ChatConversation).where(ChatConversation.id == conversation_id)
         )
         await self.session.flush()

@@ -445,17 +445,18 @@ class IngestionService:
                         and snapshot_record.object_key
                         and snapshot_record.object_key not in preexisting_keys
                     ):
-                        QuotaUsageService.check_snapshot_size_quota(int(snapshot_record.archive_size_bytes or 0))
-                        await QuotaUsageService.check_storage_quota(
-                            session,
-                            user_id,
-                            int(snapshot_record.archive_size_bytes or 0),
-                        )
-                        await QuotaUsageService.record_snapshot_stored(
-                            session,
-                            user_id,
-                            int(snapshot_record.archive_size_bytes or 0),
-                        )
+                        if not self.workspace_service.object_storage.is_configured:
+                            QuotaUsageService.check_snapshot_size_quota(int(snapshot_record.archive_size_bytes or 0))
+                            await QuotaUsageService.check_storage_quota(
+                                session,
+                                user_id,
+                                int(snapshot_record.archive_size_bytes or 0),
+                            )
+                            await QuotaUsageService.record_snapshot_stored(
+                                session,
+                                user_id,
+                                int(snapshot_record.archive_size_bytes or 0),
+                            )
                         uploaded_keys_this_run.append(snapshot_record.object_key)
                     if self.workspace_service.object_storage.is_configured and (
                         snapshot_record is None or snapshot_record.status != "completed"
