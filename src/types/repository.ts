@@ -46,6 +46,8 @@ export interface RepositoryFileNode {
   type: 'file' | 'folder';
   language?: string;
   sizeBytes?: number;
+  isBinary?: boolean;
+  hasChildren?: boolean;
   children?: RepositoryFileNode[];
 }
 
@@ -76,6 +78,9 @@ export interface FileIntelligence {
   sourceUnavailableReason?: string;
   sizeBytes?: number;
   lineCount?: number;
+  snapshotContext?: string;
+  snapshotId?: string;
+  commitSha?: string;
 }
 
 export interface DashboardActivity {

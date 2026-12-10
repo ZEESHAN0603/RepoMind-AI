@@ -9,7 +9,7 @@ from app.ai.provider_manager import ProviderManager
 from app.ai.schemas import EmbeddingResult
 from app.core.config import settings
 from app.core.exceptions import ForbiddenException, NotFoundException
-from app.core.logging import logger
+from app.core.logging import logger, redact_sensitive_text
 from app.models.code_chunk import CodeChunk
 from app.models.repository_document import RepositoryDocument
 from app.repositories.chunk_repository import ChunkRepository
@@ -316,7 +316,7 @@ class RAGService:
                 min_similarity=min_similarity,
             )
         except Exception as emb_err:
-            embedding_error = f"{type(emb_err).__name__}: {emb_err}"
+            embedding_error = redact_sensitive_text(f"{type(emb_err).__name__}: {emb_err}")
             logger.warning("Query embedding failed for repo %s (%s); trying keyword fallback.", repository_id, embedding_error)
 
         # Fallback 1: keyword & filename matching (e.g. README.md, package.json, exact symbols)
@@ -391,7 +391,9 @@ class RAGService:
                     rerank_fallback_reason = "Reranker returned empty rankings; used vector retrieval order."
                     logger.warning(rerank_fallback_reason)
             except Exception as rerank_err:
-                rerank_fallback_reason = f"NVIDIA reranking failed ({type(rerank_err).__name__}: {rerank_err}); used retrieval-only fallback."
+                rerank_fallback_reason = redact_sensitive_text(
+                    f"NVIDIA reranking failed ({type(rerank_err).__name__}: {rerank_err}); used retrieval-only fallback."
+                )
                 logger.warning(rerank_fallback_reason)
 
         retrieved: List[RetrievedChunk] = []

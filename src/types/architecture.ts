@@ -17,8 +17,18 @@ export type ArchitectureViewMode =
   | 'frontend'
   | 'backend'
   | 'api'
-  | 'database'
-  | 'modules';
+  | 'database';
+
+export const ARCHITECTURE_VIEW_MODES: {
+  id: ArchitectureViewMode;
+  label: string;
+}[] = [
+  { id: 'system', label: 'System Overview' },
+  { id: 'frontend', label: 'Frontend Architecture' },
+  { id: 'backend', label: 'Backend Architecture' },
+  { id: 'api', label: 'API Connections' },
+  { id: 'database', label: 'Database Relationships' },
+];
 
 export interface ArchitectureNodeData {
   id: string;
@@ -136,6 +146,8 @@ export interface ExecutionEntryGraph {
   flow: ExecutionFlow;
   nodes: ExecutionGraphNode[];
   edges: ExecutionGraphEdge[];
+  isTruncated?: boolean;
+  truncationReason?: string | null;
 }
 
 export interface ExecutionTraceWorkspace {
@@ -143,6 +155,11 @@ export interface ExecutionTraceWorkspace {
   repositoryName: string;
   functions: ExecutionFunctionSymbol[];
   traces: ExecutionEntryGraph[];
+  analyzedAt?: string | null;
+  commitSha?: string | null;
+  isStale?: boolean;
+  isTruncated?: boolean;
+  snapshotContext?: string;
 }
 
 export interface ExecutionStepExplanation {

@@ -18,6 +18,8 @@ class ExecutionFlowGraphBuilder:
 
     MAX_TRAVERSAL_DEPTH = 5
     MAX_NODES_PER_TRACE = 50
+    MAX_TRACES_PER_WORKSPACE = 200
+    WORKSPACE_SCHEMA_VERSION = 2
 
     def __init__(
         self,
@@ -68,14 +70,27 @@ class ExecutionFlowGraphBuilder:
     def build_workspace(self) -> Dict[str, Any]:
         """Builds the full ExecutionTraceWorkspace JSON payload."""
         functions = self._build_function_symbols()
-        traces = self._build_execution_traces(functions)
+        traces, workspace_truncated = self._build_execution_traces(functions)
 
         return {
+            "schemaVersion": self.WORKSPACE_SCHEMA_VERSION,
             "repositoryId": self.repository_id,
             "repositoryName": self.repository_name,
             "functions": functions,
             "traces": traces,
+            "isTruncated": workspace_truncated or any(t.get("isTruncated") for t in traces),
+            "snapshotContext": "latest",
         }
+
+    @staticmethod
+    def _format_arguments(arguments_json: Optional[str]) -> str:
+        if not arguments_json or arguments_json == "[]":
+            return ""
+        try:
+            args = json.loads(arguments_json)
+            return ", ".join(str(a) for a in args) if isinstance(args, list) else ""
+        except Exception:
+            return ""
 
     def _build_function_symbols(self) -> List[Dict[str, Any]]:
         result: List[Dict[str, Any]] = []
@@ -149,13 +164,35 @@ class ExecutionFlowGraphBuilder:
 
         return result
 
-    def _build_execution_traces(self, functions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _build_execution_traces(
+        self, functions: List[Dict[str, Any]]
+    ) -> Tuple[List[Dict[str, Any]], bool]:
         func_map = {f["id"]: f for f in functions}
         traces: List[Dict[str, Any]] = []
+        workspace_truncated = False
 
-        # If no explicit entry points exist, prioritize root functions (no callers, has outgoing calls)
+        # Prioritize verified API routes and entry points over heuristic UI/function triggers
         target_entry_points = self.entry_points
-        if not target_entry_points and functions:
+        if target_entry_points:
+            entry_type_rank = {
+                "api_route": 0,
+                "main_entry": 1,
+                "cli_command": 2,
+                "background_job": 3,
+                "frontend_event": 4,
+                "function": 5,
+            }
+            target_entry_points = sorted(
+                target_entry_points,
+                key=lambda ep: (
+                    0 if getattr(ep, "confidence", "heuristic") == "verified" else 1,
+                    entry_type_rank.get(getattr(ep, "entry_type", "function"), 9),
+                    getattr(ep, "display_name", ""),
+                    getattr(ep, "file_path", ""),
+                    getattr(ep, "line_number", 0),
+                ),
+            )
+        elif functions:
             prioritized = sorted(
                 functions,
                 key=lambda fn: (
@@ -180,6 +217,10 @@ class ExecutionFlowGraphBuilder:
                 )
                 for idx, fn in enumerate(prioritized[:8])
             ]
+
+        if len(target_entry_points) > self.MAX_TRACES_PER_WORKSPACE:
+            workspace_truncated = True
+            target_entry_points = target_entry_points[: self.MAX_TRACES_PER_WORKSPACE]
 
         for ep in target_entry_points:
             root_node_id = ep.symbol_id or f"ep-node-{ep.id}"
@@ -225,13 +266,23 @@ class ExecutionFlowGraphBuilder:
             depth_counts: Dict[int, int] = defaultdict(int)
             depth_counts[0] = 1
             step_counter = 1
+            trace_truncated = False
+            truncation_reasons: Set[str] = set()
 
             while queue and len(nodes_dict) < self.MAX_NODES_PER_TRACE:
                 curr_id, curr_depth = queue.popleft()
                 if curr_depth >= self.MAX_TRAVERSAL_DEPTH:
+                    if self.outgoing_calls_by_symbol.get(curr_id):
+                        trace_truncated = True
+                        truncation_reasons.add(
+                            f"Traversal depth capped at {self.MAX_TRAVERSAL_DEPTH} levels"
+                        )
                     continue
 
-                outgoing = self.outgoing_calls_by_symbol.get(curr_id, [])
+                outgoing = sorted(
+                    self.outgoing_calls_by_symbol.get(curr_id, []),
+                    key=lambda c: (c.line_number or 0, str(c.id)),
+                )
 
                 # If root was synthetic entry point with matching file, connect to functions in that file
                 if not outgoing and curr_id == root_node_id and ep.entry_type == "api_route":
@@ -282,6 +333,12 @@ class ExecutionFlowGraphBuilder:
                     if target_fn:
                         t_id = target_fn["id"]
                         if t_id not in nodes_dict:
+                            if len(nodes_dict) >= self.MAX_NODES_PER_TRACE:
+                                trace_truncated = True
+                                truncation_reasons.add(
+                                    f"Trace capped at {self.MAX_NODES_PER_TRACE} nodes"
+                                )
+                                break
                             next_depth = curr_depth + 1
                             y_pos = 60.0 + (depth_counts[next_depth] * 140.0)
                             depth_counts[next_depth] += 1
@@ -295,6 +352,7 @@ class ExecutionFlowGraphBuilder:
                                 queue.append((t_id, next_depth))
 
                         edge_id = f"e:{curr_id}->{t_id}:{c.line_number}"
+                        formatted_args = self._format_arguments(c.arguments_json)
                         if not any(e["id"] == edge_id for e in edges_list):
                             edges_list.append({
                                 "id": edge_id,
@@ -302,7 +360,7 @@ class ExecutionFlowGraphBuilder:
                                 "target": t_id,
                                 "label": "calls",
                                 "status": "inferred" if c.resolution_status == "heuristic" else "verified",
-                                "dataPassed": ", ".join(json.loads(c.arguments_json)) if c.arguments_json != "[]" else "",
+                                "dataPassed": formatted_args,
                             })
 
                         caller_label = nodes_dict[curr_id].get("name", nodes_dict[curr_id].get("label", "caller"))
@@ -317,7 +375,7 @@ class ExecutionFlowGraphBuilder:
                             "lineNumber": c.line_number or target_fn["lineNumber"],
                             "caller": caller_label,
                             "callee": target_fn["name"],
-                            "dataPassed": ", ".join(json.loads(c.arguments_json)) if c.arguments_json != "[]" else "",
+                            "dataPassed": formatted_args,
                             "description": c.evidence or f"`{caller_label}` invokes `{target_fn['name']}` at line {c.line_number}.",
                             "status": step_status,
                         })
@@ -326,7 +384,13 @@ class ExecutionFlowGraphBuilder:
                     elif c.resolution_status in ("external", "unresolved", "resolved_internal", "heuristic"):
                         # External library, unresolved dynamic call, or cross-file call without indexed target symbol
                         ext_node_id = f"call-node:{c.id}"
-                        if ext_node_id not in nodes_dict and len(nodes_dict) < self.MAX_NODES_PER_TRACE:
+                        if ext_node_id not in nodes_dict:
+                            if len(nodes_dict) >= self.MAX_NODES_PER_TRACE:
+                                trace_truncated = True
+                                truncation_reasons.add(
+                                    f"Trace capped at {self.MAX_NODES_PER_TRACE} nodes"
+                                )
+                                break
                             next_depth = curr_depth + 1
                             y_pos = 60.0 + (depth_counts[next_depth] * 140.0)
                             depth_counts[next_depth] += 1
@@ -380,13 +444,14 @@ class ExecutionFlowGraphBuilder:
                                 if is_external
                                 else ("unresolved" if is_unresolved else "calls (inferred)")
                             )
+                            formatted_args = self._format_arguments(c.arguments_json)
                             edges_list.append({
                                 "id": edge_id,
                                 "source": curr_id,
                                 "target": ext_node_id,
                                 "label": edge_label,
                                 "status": node_status,
-                                "dataPassed": ", ".join(json.loads(c.arguments_json)) if c.arguments_json != "[]" else "",
+                                "dataPassed": formatted_args,
                             })
 
                             caller_label = nodes_dict[curr_id].get("name", nodes_dict[curr_id].get("label", "caller"))
@@ -401,11 +466,15 @@ class ExecutionFlowGraphBuilder:
                                 "lineNumber": c.line_number,
                                 "caller": caller_label,
                                 "callee": c.callee_name,
-                                "dataPassed": ", ".join(json.loads(c.arguments_json)) if c.arguments_json != "[]" else "",
+                                "dataPassed": formatted_args,
                                 "description": desc,
                                 "status": node_status,
                             })
                             step_counter += 1
+
+            if queue and len(nodes_dict) >= self.MAX_NODES_PER_TRACE:
+                trace_truncated = True
+                truncation_reasons.add(f"Trace capped at {self.MAX_NODES_PER_TRACE} nodes")
 
             traces.append({
                 "flow": {
@@ -421,15 +490,19 @@ class ExecutionFlowGraphBuilder:
                 },
                 "nodes": list(nodes_dict.values()),
                 "edges": edges_list,
+                "isTruncated": trace_truncated,
+                "truncationReason": "; ".join(sorted(truncation_reasons)) if truncation_reasons else None,
             })
 
-        return traces
+        return traces, workspace_truncated
 
     def _get_snippet_for_symbol(self, file_ent: Optional[RepositoryFile], sym: CodeSymbol) -> str:
         if not self.workspace_path or not file_ent:
             return f"# {sym.symbol_type.capitalize()}: {sym.signature}\n# Defined at lines {sym.start_line}-{sym.end_line}"
 
         disk_path = self.workspace_path / file_ent.path
+        if not disk_path.is_file() and "/" in file_ent.path:
+            disk_path = self.workspace_path / file_ent.path.split("/", 1)[1]
         if disk_path.is_file():
             try:
                 with open(disk_path, "r", encoding="utf-8", errors="replace") as f:

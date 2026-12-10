@@ -136,18 +136,22 @@ class CallResolver:
         caller_name = call.caller_name
         callee_attr = call.callee_attribute
 
-        # Match caller symbol ID if caller_name is known
-        caller_symbol_id = None
-        if caller_name:
-            c_sym = local_symbols.get(caller_name.split(".")[-1])
-            if c_sym:
-                caller_symbol_id = getattr(c_sym, "id", None)
-
-        # 1. Local Scope Resolution (self.method, this.method, or direct function name)
         # Check if caller has an enclosing class scope
         enclosing_class = None
         if caller_name and "." in caller_name:
             enclosing_class = caller_name.split(".")[0]
+
+        # Match caller symbol ID if caller_name is known
+        caller_symbol_id = None
+        if caller_name:
+            method_only = caller_name.split(".")[-1]
+            c_sym = (
+                local_scoped.get((enclosing_class, method_only))
+                if enclosing_class
+                else None
+            ) or local_symbols.get(method_only)
+            if c_sym:
+                caller_symbol_id = getattr(c_sym, "id", None)
 
         # Case 1A: Method call on self/this within enclosing class (e.g. self.verify_password)
         if enclosing_class and (callee_full.startswith("self.") or callee_full.startswith("this.")):

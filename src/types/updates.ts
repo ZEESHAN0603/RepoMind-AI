@@ -98,8 +98,9 @@ export interface CommitUpdateRecord {
 
 export interface RepositoryUpdatesData {
   repositoryId: string;
-  currentAnalyzedSha: string;
-  latestRemoteSha: string;
+  sourceType?: string;
+  currentAnalyzedSha: string | null;
+  latestRemoteSha: string | null;
   hasPendingUpdates: boolean;
   remoteCheckFailed?: boolean;
   remoteCheckError?: string | null;

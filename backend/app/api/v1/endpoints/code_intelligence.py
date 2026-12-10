@@ -161,9 +161,9 @@ async def get_file_symbols(
 ) -> List[CodeSymbolResponse]:
     await _verify_repo_ownership(repository_id, current_user.id, db)
     file_repo = FileRepository(db)
-    # Validate file belongs to repo
-    files = await file_repo.list_files_by_repo(repository_id)
-    if not any(f.id == file_id for f in files):
+    # Validate file belongs to repo via targeted lookup
+    target_file = await file_repo.get_file_by_id(repository_id, file_id)
+    if not target_file:
         raise NotFoundException("File not found in this repository")
 
     ci_repo = CodeIntelligenceRepository(db)

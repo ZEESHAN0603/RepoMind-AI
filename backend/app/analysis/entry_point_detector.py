@@ -170,7 +170,7 @@ class EntryPointDetector:
                                 symbol_name=s_name,
                                 symbol_id=s_id,
                                 line_number=s_line,
-                                confidence="verified",
+                                confidence="verified" if decorators else "heuristic",
                                 description=f"Command-line entry function `{s_name}`",
                             )
                         )

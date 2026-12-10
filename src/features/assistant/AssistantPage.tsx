@@ -22,6 +22,10 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
+import {
+  normalizeAssistantError,
+  resolveConversationsForRepo,
+} from '@/features/assistant/assistantUtils';
 import { getRepositoryRoute } from '@/constants/routes';
 import { cn } from '@/lib/utils';
 import { assistantService, repositoryService } from '@/services';
@@ -55,14 +59,24 @@ export function AssistantPage() {
   });
 
   useEffect(() => {
-    const list = convQuery.data;
-    if (list && list.length > 0 && !list.some((c) => c.id === activeConvId)) {
-      setActiveConvId(list[0].id);
+    setActiveConvId('');
+    setSendError(null);
+    setLastFailedPrompt(null);
+  }, [id]);
+
+  const scopedConversations = resolveConversationsForRepo(convQuery.data, id);
+
+  useEffect(() => {
+    if (
+      scopedConversations.length > 0 &&
+      !scopedConversations.some((c) => c.id === activeConvId)
+    ) {
+      setActiveConvId(scopedConversations[0].id);
     }
-  }, [convQuery.data, activeConvId]);
+  }, [scopedConversations, activeConvId]);
 
   const activeConversation =
-    convQuery.data?.find((c) => c.id === activeConvId) ?? null;
+    scopedConversations.find((c) => c.id === activeConvId) ?? null;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -92,11 +106,7 @@ export function AssistantPage() {
     },
     onError: (err, text) => {
       setLastFailedPrompt(text);
-      setSendError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to generate assistant response.'
-      );
+      setSendError(normalizeAssistantError(err));
     },
   });
 
@@ -325,7 +335,7 @@ export function AssistantPage() {
                         {msg.citations.map((cit) => (
                           <Link
                             key={`${cit.filePath}-${cit.startLine}`}
-                            to={`${getRepositoryRoute(id, 'explorer')}?file=${encodeURIComponent(cit.filePath)}`}
+                            to={`${getRepositoryRoute(id, 'explorer')}?file=${encodeURIComponent(cit.filePath)}${cit.startLine ? `&line=${cit.startLine}` : ''}`}
                             className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 font-mono text-[11px] text-primary hover:bg-muted transition-colors"
                           >
                             <FileCode2 className="size-3 shrink-0" />

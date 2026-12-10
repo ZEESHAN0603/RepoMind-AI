@@ -149,7 +149,7 @@ export function SettingsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { theme, setTheme } = useThemeStore();
-  const { user: authUser, logout } = useAuthStore();
+  const { user: authUser, logout, updateUser } = useAuthStore();
   const { settings, updateProfile, updatePreferences } = useSettingsStore();
 
   const [name, setName] = useState(
@@ -180,8 +180,18 @@ export function SettingsPage() {
     if (profileQuery.data) {
       setName(profileQuery.data.full_name || "");
       setEmail(profileQuery.data.email || "");
+      if (
+        authUser &&
+        (authUser.name !== profileQuery.data.full_name ||
+          authUser.email !== profileQuery.data.email)
+      ) {
+        updateUser({
+          name: profileQuery.data.full_name,
+          email: profileQuery.data.email,
+        });
+      }
     }
-  }, [profileQuery.data]);
+  }, [profileQuery.data, authUser, updateUser]);
 
   const githubStatusQuery = useQuery<GitHubStatus>({
     queryKey: ["github-connection-status"],
@@ -300,6 +310,7 @@ export function SettingsPage() {
     },
     onSuccess: (updated) => {
       updateProfile({ name: updated.full_name, email: updated.email });
+      updateUser({ name: updated.full_name, email: updated.email });
       queryClient.setQueryData(["user-profile"], updated);
       toast.success("Profile updated.");
     },

@@ -98,9 +98,15 @@ class SnapshotHistoryService:
             reason: Optional[str] = None
             is_eligible = False
 
+            has_safe_replacement = (
+                latest_completed_id is not None and latest_completed_id != snap.id
+            )
+
             if snap.status == "completed":
                 if is_latest:
                     reason = "protected_latest"
+                elif is_active and not has_safe_replacement:
+                    reason = "protected_active_snapshot"
                 elif is_job_protected:
                     reason = "protected_active_job"
                 elif not retention_enabled:

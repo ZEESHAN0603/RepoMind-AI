@@ -72,9 +72,6 @@ class DependencyAnalysisEngine:
             }
 
         # 2. Process extracted code imports
-        unresolved_count = 0
-        internal_count = 0
-        external_count = 0
         relationships: List[DependencyRelationship] = []
 
         for imp in imports_data:
@@ -101,14 +98,15 @@ class DependencyAnalysisEngine:
             resolved_path, is_ext = self.module_resolver.resolve_import(src_file, mod_str)
 
             if resolved_path:
+                if resolved_path == src_file:
+                    # Skip invalid self-loop import edges
+                    continue
                 target_key = resolved_path
                 cat: DependencyCategory = "internal"
-                internal_count += 1
                 adjacency[src_file].add(target_key)
             elif is_ext:
                 target_key = f"pkg:{mod_str}"
                 cat = "external"
-                external_count += 1
                 if target_key not in all_nodes:
                     all_nodes[target_key] = {
                         "id": target_key,
@@ -121,10 +119,9 @@ class DependencyAnalysisEngine:
                     }
                 adjacency[src_file].add(target_key)
             else:
-                # Unresolved import
+                # Unresolved import — keep explicitly categorized as unresolved
                 target_key = f"unresolved:{mod_str}"
                 cat = "unresolved"
-                unresolved_count += 1
                 if target_key not in all_nodes:
                     all_nodes[target_key] = {
                         "id": target_key,
@@ -139,7 +136,7 @@ class DependencyAnalysisEngine:
             edge_key = (src_file, target_key)
             if edge_key not in edge_details:
                 edge_details[edge_key] = {
-                    "id": f"rel_{len(edge_details) + 1}",
+                    "id": f"rel:{src_file}->{target_key}",
                     "sourceModule": src_file,
                     "sourcePath": src_file,
                     "targetModule": target_key,
@@ -157,22 +154,26 @@ class DependencyAnalysisEngine:
         # 3. Detect Circular Dependencies (restricted to internal nodes)
         cycles = self._detect_cycles_tarjan(adjacency)
 
-        # Mark circular category on edges and nodes
-        circular_nodes: Set[str] = set()
+        # Mark circular category on edges participating in a detected cycle
+        cycle_edges: Set[Tuple[str, str]] = set()
         for cyc in cycles:
-            for p in cyc.file_paths:
-                circular_nodes.add(p)
+            for i in range(len(cyc.file_paths) - 1):
+                cycle_edges.add((cyc.file_paths[i], cyc.file_paths[i + 1]))
 
         for (s, t), rel_dict in edge_details.items():
-            if s in circular_nodes and t in circular_nodes:
-                # Check if this edge is actually part of a cycle
-                for cyc in cycles:
-                    for i in range(len(cyc.file_paths) - 1):
-                        if cyc.file_paths[i] == s and cyc.file_paths[i + 1] == t:
-                            rel_dict["category"] = "circular"
-                            break
-
+            if (s, t) in cycle_edges:
+                rel_dict["category"] = "circular"
             relationships.append(DependencyRelationship(**rel_dict))
+
+        # Compute explicit, deduplicated edge metrics after cycle classification:
+        # - internal_count: internal + circular file-to-file edges
+        # - external_count: third-party package edges
+        # - unresolved_count: unresolved import edges
+        # - total_imports: total unique dependency edges (internal_count + external_count + unresolved_count)
+        # - circular_count: number of detected cycles (not counted as edges)
+        internal_count = sum(1 for r in relationships if r.category in ("internal", "circular"))
+        external_count = sum(1 for r in relationships if r.category == "external")
+        unresolved_count = sum(1 for r in relationships if r.category == "unresolved")
 
         # 4. Generate visual layout coordinates (2D grid layout)
         node_models = self._compute_layout(all_nodes, adjacency)
@@ -374,7 +375,11 @@ class DependencyAnalysisEngine:
                     label=n_data["label"],
                     file_path=n_data["filePath"],
                     node_type=n_data["nodeType"],
-                    category=n_data["category"] if n_data["category"] in ("internal", "external") else "internal",
+                    category=(
+                        n_data["category"]
+                        if n_data["category"] in ("internal", "external", "unresolved")
+                        else "internal"
+                    ),
                     language=n_data["language"],
                     exports_count=n_data.get("exportsCount", 0),
                     position=Position(x=x, y=y),

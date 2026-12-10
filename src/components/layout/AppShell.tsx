@@ -109,7 +109,7 @@ export function AppShell() {
   const { id: routeRepoId } = useParams<{ id?: string }>();
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, logout } = useAuthStore();
+  const { user, logout, syncUser } = useAuthStore();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -128,6 +128,12 @@ export function AppShell() {
     () => repositories.find((r) => r.id === routeRepoId),
     [repositories, routeRepoId]
   );
+
+  useEffect(() => {
+    if (user) {
+      void syncUser();
+    }
+  }, [syncUser]);
 
   useEffect(() => {
     setMobileOpen(false);

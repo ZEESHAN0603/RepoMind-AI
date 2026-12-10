@@ -61,6 +61,40 @@ class DocumentationGenerationService:
             clean = f"node_{clean}"
         return clean
 
+    @staticmethod
+    def _resolve_languages(
+        files: List[RepositoryFile],
+        languages: List[RepositoryLanguage],
+        repository_id: str,
+    ) -> List[RepositoryLanguage]:
+        """
+        Uses stored RepositoryLanguage stats when backed by actual files; otherwise derives
+        language distribution directly from discovered file extensions without guessing.
+        """
+        if languages and any(l.file_count > 0 for l in languages):
+            return languages
+
+        if not files:
+            return []
+
+        from app.services.detection_service import TechnologyDetectionService
+        from app.services.discovery_service import DiscoveryService
+
+        enriched_files: List[RepositoryFile] = []
+        for f in files:
+            if f.file_type != "file" or f.is_binary:
+                continue
+            if not f.language:
+                detected = DiscoveryService.detect_language_for_file(Path(f.path))
+                if detected:
+                    f.language = detected
+            enriched_files.append(f)
+
+        derived = TechnologyDetectionService.calculate_language_distribution(
+            enriched_files, repository_id
+        )
+        return derived if derived else languages
+
     # =========================================================================
     # 1. README Generator
     # =========================================================================
@@ -74,9 +108,11 @@ class DocumentationGenerationService:
         endpoints: List[ApiRouteEndpoint],
     ) -> Tuple[str, Dict[str, Any]]:
         """Generates a comprehensive README grounded strictly in repository evidence."""
+        resolved_languages = self._resolve_languages(files, languages, repository.id)
+        file_map = {f.id: f.path for f in files}
         evidence: Dict[str, Any] = {
             "files_analyzed": len(files),
-            "languages": [l.language for l in languages],
+            "languages": [l.language for l in resolved_languages],
             "manifests": [m.manifest_type for m in manifests],
             "endpoints_count": len(endpoints),
         }
@@ -85,7 +121,7 @@ class DocumentationGenerationService:
         detected_tech = []
         install_commands = []
         run_commands = []
-        for l in languages[:5]:
+        for l in resolved_languages[:5]:
             detected_tech.append(f"{l.language} ({l.percentage}%)")
 
         workspace_path = self.workspace_service.get_repository_workspace_path(
@@ -153,7 +189,11 @@ class DocumentationGenerationService:
             "",
             "## Overview & Purpose",
             "",
-            f"**{repository.name}** is a software repository containing {len(files)} discovered files across {len(languages)} programming languages.",
+            (
+                f"**{repository.name}** currently has 0 indexed source files. Ingest or sync the repository to generate full technical documentation."
+                if not files
+                else f"**{repository.name}** is a software repository containing {len(files)} discovered files across {len(resolved_languages)} detected programming languages."
+            ),
             f"Repository visibility: `{repository.visibility}` | Default branch: `{repository.default_branch}`.",
             "",
             "## Technology Stack",
@@ -161,8 +201,13 @@ class DocumentationGenerationService:
             "### Languages",
             "",
         ]
-        for lang in languages[:8]:
-            lines.append(f"- **{lang.language}**: {lang.percentage}% ({lang.file_count} files, {lang.byte_count:,} bytes)")
+        if resolved_languages:
+            for lang in resolved_languages[:8]:
+                lines.append(f"- **{lang.language}**: {lang.percentage}% ({lang.file_count} files, {lang.byte_count:,} bytes)")
+        elif files:
+            lines.append("- **Unknown / Unsupported**: No recognized programming language extensions were detected.")
+        else:
+            lines.append("- _No source files indexed yet._")
 
         lines.extend([
             "",
@@ -230,7 +275,8 @@ class DocumentationGenerationService:
                 "| :--- | :--- | :--- | :--- |",
             ])
             for ep in endpoints[:15]:
-                lines.append(f"| `{ep.http_method}` | `{ep.path}` | {ep.framework} | `{ep.file_id}#L{ep.start_line}` |")
+                ep_path = file_map.get(ep.file_id, "unknown")
+                lines.append(f"| `{ep.http_method}` | `{ep.path}` | {ep.framework} | `{ep_path}#L{ep.start_line}` |")
 
         content = "\n".join(lines) + "\n"
         return content, evidence
@@ -433,7 +479,7 @@ class DocumentationGenerationService:
         for n in nodes[:20]:
             nid = self._safe_mermaid_id(n.get("id", "node"))
             nlabel = n.get("label", nid).replace('"', "'")
-            ntype = n.get("type", "component")
+            ntype = n.get("category") or n.get("type", "module")
             mermaid_lines.append(f'  {nid}["{nlabel} ({ntype})"]')
             rendered_nodes.add(nid)
 
@@ -470,8 +516,8 @@ class DocumentationGenerationService:
 
         for n in nodes[:25]:
             nlabel = n.get("label", n.get("id"))
-            ntype = n.get("type", "Module")
-            tech = n.get("technology", "Source Code")
+            ntype = n.get("category") or n.get("type", "Module")
+            tech = n.get("filePath") or n.get("group") or n.get("technology", "Source Code")
             desc = n.get("description", "System module")
             lines.append(f"| **{nlabel}** | {ntype} | {tech} | {desc} |")
 
@@ -780,41 +826,73 @@ class DocumentationGenerationService:
             title = ""
             desc = ""
             evidence: Dict[str, Any] = {}
+            confidence = "unknown" if not files else "verified"
 
-            if dtype == "readme":
-                title = "README Overview"
-                desc = "Project purpose, quickstart instructions, environment configuration, and technology stack."
-                content, evidence = await self.generate_readme(session, repo, files, languages, manifests, endpoints)
+            try:
+                if dtype == "readme":
+                    title = "README Overview"
+                    desc = "Project purpose, quickstart instructions, environment configuration, and technology stack."
+                    content, evidence = await self.generate_readme(session, repo, files, languages, manifests, endpoints)
 
-            elif dtype == "architecture":
-                title = "System Architecture"
-                desc = "Layered system boundaries, interactive component topology diagrams, and module responsibilities."
-                content, evidence = await self.generate_architecture_docs(session, repo, arch_snapshot, files)
+                elif dtype == "architecture":
+                    title = "System Architecture"
+                    desc = "Layered system boundaries, interactive component topology diagrams, and module responsibilities."
+                    content, evidence = await self.generate_architecture_docs(session, repo, arch_snapshot, files)
+                    if files and not arch_snapshot:
+                        confidence = "inferred"
 
-            elif dtype == "api":
-                title = "API Reference"
-                desc = "Verified REST API routes, handler functions, frameworks, and endpoint specifications."
-                content, evidence = await self.generate_api_docs(session, repo, endpoints, files)
+                elif dtype == "api":
+                    title = "API Reference"
+                    desc = "Verified REST API routes, handler functions, frameworks, and endpoint specifications."
+                    content, evidence = await self.generate_api_docs(session, repo, endpoints, files)
+                    if files and not endpoints:
+                        confidence = "inferred"
 
-            elif dtype == "execution_flow":
-                title = "Execution Flow Tracing"
-                desc = "Entry-point discovery, function invocation chains, and static analysis boundaries."
-                content, evidence = await self.generate_execution_flow_docs(session, repo, entry_points, calls, files)
+                elif dtype == "execution_flow":
+                    title = "Execution Flow Tracing"
+                    desc = "Entry-point discovery, function invocation chains, and static analysis boundaries."
+                    content, evidence = await self.generate_execution_flow_docs(session, repo, entry_points, calls, files)
+                    if files and not entry_points and not calls:
+                        confidence = "inferred"
 
-            elif dtype == "dependencies":
-                title = "Dependency & Cycle Intelligence"
-                desc = "Internal module dependencies, third-party package manifests, and circular dependency evaluation."
-                content, evidence = await self.generate_dependency_docs(session, repo, dependencies, manifests, dep_snapshot)
+                elif dtype == "dependencies":
+                    title = "Dependency & Cycle Intelligence"
+                    desc = "Internal module dependencies, third-party package manifests, and circular dependency evaluation."
+                    content, evidence = await self.generate_dependency_docs(session, repo, dependencies, manifests, dep_snapshot)
+                    if files and not dependencies and not manifests and not dep_snapshot:
+                        confidence = "inferred"
 
-            elif dtype == "update_changelog":
-                title = "Repository Update Changelog"
-                desc = "Historical update runs, version-to-version comparisons, and AST symbol mutations."
-                content, evidence = await self.generate_changelog_docs(session, repo, update_runs)
+                elif dtype == "update_changelog":
+                    title = "Repository Update Changelog"
+                    desc = "Historical update runs, version-to-version comparisons, and AST symbol mutations."
+                    content, evidence = await self.generate_changelog_docs(session, repo, update_runs)
+                    if files and not update_runs:
+                        confidence = "inferred"
 
-            elif dtype in ("code_reference", "module"):
-                title = "Code-Level Reference"
-                desc = "Functions, classes, parameters, return types, exceptions, and line-level source citations."
-                content, evidence = await self.generate_code_docs(session, repo, symbols, files)
+                elif dtype in ("code_reference", "module"):
+                    title = "Code-Level Reference"
+                    desc = "Functions, classes, parameters, return types, exceptions, and line-level source citations."
+                    content, evidence = await self.generate_code_docs(session, repo, symbols, files)
+                    if files and not symbols:
+                        confidence = "inferred"
+            except Exception as gen_err:
+                logger.warning("Failed generating '%s' documentation for %s: %s", dtype, repository_id, gen_err)
+                if existing_doc:
+                    generated_docs.append({
+                        "id": existing_doc.id,
+                        "repository_id": repository_id,
+                        "doc_type": existing_doc.doc_type,
+                        "title": existing_doc.title,
+                        "description": existing_doc.description,
+                        "status": existing_doc.status,
+                        "confidence": existing_doc.confidence,
+                        "version_number": existing_doc.version_number,
+                        "content_length": len(existing_doc.content),
+                        "last_generated_at": existing_doc.last_generated_at,
+                        "approved_at": existing_doc.approved_at,
+                        "approved_by": existing_doc.approved_by,
+                    })
+                continue
 
             if content:
                 doc_record = await doc_repo.save_or_update_document(
@@ -824,7 +902,7 @@ class DocumentationGenerationService:
                     description=desc,
                     content=content,
                     status="draft",
-                    confidence="verified",
+                    confidence=confidence,
                     source_evidence=evidence,
                     change_summary="Automatic documentation generation",
                     user_id=user_id,

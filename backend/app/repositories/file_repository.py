@@ -34,10 +34,59 @@ class FileRepository:
         result = await self.session.execute(query)
         return list(result.scalars().all())
 
+    async def list_files_by_prefix(self, repo_id: str, prefix: str) -> List[RepositoryFile]:
+        escaped = (
+            prefix.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        query = (
+            select(RepositoryFile)
+            .where(
+                RepositoryFile.repository_id == repo_id,
+                RepositoryFile.path.like(f"{escaped}/%", escape="\\"),
+            )
+            .order_by(RepositoryFile.path.asc())
+        )
+        result = await self.session.execute(query)
+        return list(result.scalars().all())
+
+    async def list_files_by_search(
+        self, repo_id: str, search: str, limit: int = 500
+    ) -> List[RepositoryFile]:
+        from sqlalchemy import func
+
+        escaped = (
+            search.lower()
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        query = (
+            select(RepositoryFile)
+            .where(
+                RepositoryFile.repository_id == repo_id,
+                RepositoryFile.file_type == "file",
+                func.lower(RepositoryFile.path).like(f"%{escaped}%", escape="\\"),
+            )
+            .order_by(RepositoryFile.path.asc())
+            .limit(limit)
+        )
+        result = await self.session.execute(query)
+        return list(result.scalars().all())
+
     async def get_file_by_path(self, repo_id: str, path: str) -> Optional[RepositoryFile]:
         query = select(RepositoryFile).where(
             RepositoryFile.repository_id == repo_id,
             RepositoryFile.path == path,
+        )
+        result = await self.session.execute(query)
+        return result.scalar_one_or_none()
+
+    async def get_file_by_id(self, repo_id: str, file_id: str) -> Optional[RepositoryFile]:
+        query = select(RepositoryFile).where(
+            RepositoryFile.repository_id == repo_id,
+            RepositoryFile.id == file_id,
         )
         result = await self.session.execute(query)
         return result.scalar_one_or_none()

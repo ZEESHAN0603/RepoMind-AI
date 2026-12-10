@@ -34,11 +34,11 @@ def test_mask_database_url():
 
 
 def test_supabase_settings_defaults():
-    """Verifies optional Supabase settings exist and have secure defaults."""
+    """Verifies optional Supabase settings exist and unused privileged keys are absent."""
     settings = Settings()
     assert hasattr(settings, "SUPABASE_URL")
     assert hasattr(settings, "SUPABASE_ANON_KEY")
-    assert hasattr(settings, "SUPABASE_SERVICE_ROLE_KEY")
+    assert not hasattr(settings, "SUPABASE_SERVICE_ROLE_KEY")
     assert hasattr(settings, "DB_POOL_TIMEOUT")
     assert hasattr(settings, "DB_POOL_RECYCLE")
     assert settings.DB_POOL_TIMEOUT == 30
@@ -132,6 +132,7 @@ def test_alembic_migration_chain_and_head():
     assert len(visited) == len(revisions), f"Disconnected migrations detected! Visited {len(visited)} of {len(revisions)}"
     assert "k6f7a8b9c0d1" in revisions, "Snapshot history & retention migration k6f7a8b9c0d1 must exist"
     assert "l7a8b9c0d1e2" in revisions, "B8 monitoring/rate-limit/shared-state migration l7a8b9c0d1e2 must exist"
-    assert current == "l7a8b9c0d1e2", f"Expected head revision to be l7a8b9c0d1e2, got {current}"
+    assert "m8b9c0d1e2f3" in revisions, "Phase 3 object_key index migration m8b9c0d1e2f3 must exist"
+    assert current == "m8b9c0d1e2f3", f"Expected head revision to be m8b9c0d1e2f3, got {current}"
 
 

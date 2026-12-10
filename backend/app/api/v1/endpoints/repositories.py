@@ -512,11 +512,21 @@ async def list_repository_branches(
     "/{repository_id}/files",
     response_model=List[RepositoryFileNode],
     summary="Get repository file tree",
-    description="Returns hierarchical file tree representing the discovered repository codebase.",
+    description="Returns hierarchical file tree or lazy directory children representing the discovered repository codebase.",
 )
 async def get_repository_file_tree(
     repository_id: str,
     max_depth: Optional[int] = Query(None, ge=1, le=20, description="Optional maximum folder depth to return"),
+    parent_path: Optional[str] = Query(
+        None,
+        max_length=1000,
+        description="Optional parent folder path for lazy directory loading (empty string returns root children)",
+    ),
+    search: Optional[str] = Query(
+        None,
+        max_length=255,
+        description="Optional case-insensitive path filter returning matching files and ancestor folders",
+    ),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> List[RepositoryFileNode]:
@@ -528,10 +538,39 @@ async def get_repository_file_tree(
         raise ForbiddenException("You do not have access to this repository")
 
     file_repo = FileRepository(db)
+
+    if search is not None and search.strip():
+        matching_files = await file_repo.list_files_by_search(repository_id, search.strip())
+        return DiscoveryService.build_tree_from_files(matching_files)
+
+    if parent_path is not None:
+        normalized_parent = parent_path.replace("\\", "/").strip().strip("/")
+        if "\x00" in normalized_parent or ".." in normalized_parent.split("/"):
+            raise BadRequestException("Invalid folder path")
+        if normalized_parent:
+            scoped_files = await file_repo.list_files_by_prefix(repository_id, normalized_parent)
+        else:
+            scoped_files = await file_repo.list_files_by_repo(repository_id)
+        return DiscoveryService.build_children_from_files(scoped_files, normalized_parent)
+
     files = await file_repo.list_files_by_repo(repository_id)
+    folder_paths_with_children: Optional[set[str]] = None
     if max_depth is not None:
-        files = [f for f in files if len(f.path.split("/")) <= max_depth]
-    tree = DiscoveryService.build_tree_from_files(files)
+        folder_paths_with_children = set()
+        filtered_files = []
+        for f in files:
+            parts = (f.path or "").replace("\\", "/").strip("/").split("/")
+            if len(parts) <= max_depth:
+                filtered_files.append(f)
+            else:
+                # Mark ancestor folders within max_depth as having deeper children
+                for depth_idx in range(1, min(len(parts), max_depth + 1)):
+                    folder_paths_with_children.add("/".join(parts[:depth_idx]))
+        files = filtered_files
+    tree = DiscoveryService.build_tree_from_files(
+        files,
+        folder_paths_with_children=folder_paths_with_children,
+    )
     return tree
 
 

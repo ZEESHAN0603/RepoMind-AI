@@ -86,7 +86,8 @@ class ChatService:
         )
         saved = await chat_repo.create_conversation(new_conv)
         await session.commit()
-        return saved
+        loaded = await chat_repo.get_conversation(saved.id)
+        return loaded or saved
 
     async def delete_conversation(
         self,
@@ -171,13 +172,21 @@ class ChatService:
 
         has_evidence = len(retrieval.chunks) > 0
 
-        if not has_evidence and retrieval.retrieval_mode in ("unindexed", "retrieval_error"):
-            diagnostic_content = (
-                "This repository does not have any indexed code chunks yet, so I cannot read its files to answer your question. "
-                "Please ensure repository indexing/embedding has completed and try again."
-                if retrieval.retrieval_mode == "unindexed"
-                else f"Repository evidence retrieval failed ({retrieval.retrieval_error}). Please retry in a moment."
-            )
+        if not has_evidence:
+            if retrieval.retrieval_mode == "unindexed":
+                diagnostic_content = (
+                    "This repository does not have any indexed code chunks yet, so I cannot read its files to answer your question. "
+                    "Please ensure repository indexing/embedding has completed and try again."
+                )
+            elif retrieval.retrieval_mode == "retrieval_error":
+                diagnostic_content = (
+                    f"Repository evidence retrieval failed ({retrieval.retrieval_error}). Please retry in a moment."
+                )
+            else:
+                diagnostic_content = (
+                    "I could not find relevant source code or documentation in this repository matching your question. "
+                    "Try referencing a specific file path, symbol name, or endpoint."
+                )
             assistant_msg = ChatMessage(
                 conversation_id=conv.id,
                 role="assistant",
@@ -195,16 +204,24 @@ class ChatService:
             await session.commit()
             return saved_msg
 
-        # Build citations strictly from retrieved chunks
-        citations = [
-            {
-                "filePath": c.file_path,
-                "startLine": c.start_line,
-                "endLine": c.end_line,
-                "snippet": c.content[:180] + ("..." if len(c.content) > 180 else ""),
-            }
-            for c in retrieval.chunks
-        ]
+        # Build deduplicated citations strictly from retrieved chunks with valid file paths
+        citations = []
+        seen_citations = set()
+        for c in retrieval.chunks:
+            if not c.file_path or c.file_path == "unknown_file":
+                continue
+            cit_key = (c.file_path, c.start_line, c.end_line)
+            if cit_key in seen_citations:
+                continue
+            seen_citations.add(cit_key)
+            citations.append(
+                {
+                    "filePath": c.file_path,
+                    "startLine": c.start_line,
+                    "endLine": c.end_line,
+                    "snippet": c.content[:180] + ("..." if len(c.content) > 180 else ""),
+                }
+            )
 
         # 3. Assemble Grounded Prompt (preserving recent conversation turns)
         system_instruction = (
@@ -248,11 +265,15 @@ class ChatService:
             llm_messages.append(AIChatMessage(role="user", content=user_turn_content))
 
         # 4. Generate answer via NVIDIA NIM
-        gen_result: GenerationResult = await self.provider_manager.generate_chat(
-            messages=llm_messages,
-            system_prompt=system_instruction,
-            temperature=0.2,
-        )
+        try:
+            gen_result: GenerationResult = await self.provider_manager.generate_chat(
+                messages=llm_messages,
+                system_prompt=system_instruction,
+                temperature=0.2,
+            )
+        except Exception:
+            await session.rollback()
+            raise
 
         confidence = self._determine_confidence(gen_result.content, has_evidence)
 

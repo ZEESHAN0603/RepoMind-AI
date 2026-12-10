@@ -59,6 +59,12 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import {
+  computeDependencySummary,
+  filterDependencyRelationships,
+  getDirectAndIndirectNeighbors,
+  resolveDependencyData,
+} from '@/features/dependencies/dependencyUtils';
 import { getRepositoryRoute } from '@/constants/routes';
 import { cn } from '@/lib/utils';
 import { dependencyService, repositoryService } from '@/services';
@@ -204,7 +210,15 @@ function DependenciesWorkspace() {
     },
   });
 
-  const data = depQuery.data;
+  const data = useMemo(
+    () => resolveDependencyData(depQuery.data, id),
+    [depQuery.data, id]
+  );
+
+  const summaryCounts = useMemo(
+    () => computeDependencySummary(data),
+    [data]
+  );
 
   const availableLanguages = useMemo(() => {
     const set = new Set<string>();
@@ -270,37 +284,16 @@ function DependenciesWorkspace() {
     return set;
   }, [data]);
 
-  const filteredRelationships = useMemo(() => {
-    const items = data?.relationships ?? [];
-    const q = search.trim().toLowerCase();
-    return items.filter((rel) => {
-      if (categoryFilter !== 'all' && rel.category !== categoryFilter) {
-        return false;
-      }
-      if (languageFilter !== 'all' && rel.language !== languageFilter) {
-        return false;
-      }
-      if (folderFilter !== 'all') {
-        const srcMatch =
-          folderFilter === 'root'
-            ? !rel.sourcePath.includes('/')
-            : rel.sourcePath.startsWith(`${folderFilter}/`) || rel.sourcePath === folderFilter;
-        const tgtMatch =
-          folderFilter === 'root'
-            ? !rel.targetPath.includes('/')
-            : rel.targetPath.startsWith(`${folderFilter}/`) || rel.targetPath === folderFilter;
-        if (!srcMatch && !tgtMatch) return false;
-      }
-      if (q) {
-        return (
-          rel.sourceModule.toLowerCase().includes(q) ||
-          rel.targetModule.toLowerCase().includes(q) ||
-          rel.importSpecifiers.some((s) => s.toLowerCase().includes(q))
-        );
-      }
-      return true;
-    });
-  }, [data, categoryFilter, languageFilter, folderFilter, search]);
+  const filteredRelationships = useMemo(
+    () =>
+      filterDependencyRelationships(data?.relationships ?? [], {
+        categoryFilter,
+        languageFilter,
+        folderFilter,
+        search,
+      }),
+    [data, categoryFilter, languageFilter, folderFilter, search]
+  );
 
   const computedGraph = useMemo(() => {
     if (!data) return { nodes: [] as DepRFNode[], edges: [] as Edge[] };
@@ -519,20 +512,11 @@ function DependenciesWorkspace() {
     if (!selectedNodeId || !data) return null;
     const node = data.nodes.find((n) => n.id === selectedNodeId);
     if (!node) return null;
-    const outgoing = data.relationships.filter((r) => r.sourceModule === selectedNodeId);
-    const incoming = data.relationships.filter((r) => r.targetModule === selectedNodeId);
-    const directTargets = new Set(outgoing.map((r) => r.targetModule));
-    const indirectSet = new Set<string>();
-    for (const rel of data.relationships) {
-      if (
-        directTargets.has(rel.sourceModule) &&
-        rel.targetModule !== selectedNodeId &&
-        !directTargets.has(rel.targetModule)
-      ) {
-        indirectSet.add(rel.targetModule);
-      }
-    }
-    return { node, outgoing, incoming, indirect: Array.from(indirectSet).slice(0, 10) };
+    const { outgoing, incoming, indirect } = getDirectAndIndirectNeighbors(
+      data.relationships,
+      selectedNodeId
+    );
+    return { node, outgoing, incoming, indirect };
   }, [selectedNodeId, data]);
 
   const selectedCycleRelationships = useMemo(() => {
@@ -659,10 +643,16 @@ function DependenciesWorkspace() {
             Repository Dependency Overview
           </p>
           <p>
-            This codebase has <span className="font-semibold text-foreground">{data.totalModules}</span> modules connected by{' '}
-            <span className="font-semibold text-foreground">{data.totalImports}</span> dependency links (
-            <span className="text-foreground">{data.internalCount}</span> internal module-to-module imports and{' '}
-            <span className="text-foreground">{data.externalCount}</span> external package references).{' '}
+            This codebase has <span className="font-semibold text-foreground">{summaryCounts.totalModules}</span> modules connected by{' '}
+            <span className="font-semibold text-foreground">{summaryCounts.totalImports}</span> dependency links (
+            <span className="text-foreground">{summaryCounts.internalCount}</span> internal module-to-module imports,{' '}
+            <span className="text-foreground">{summaryCounts.externalCount}</span> external package references
+            {summaryCounts.unresolvedCount > 0 ? (
+              <>
+                , and <span className="text-foreground">{summaryCounts.unresolvedCount}</span> unresolved imports
+              </>
+            ) : null}
+            ).{' '}
             {topConnectedModules[0] && (
               <>
                 The most connected module is{' '}
@@ -760,7 +750,7 @@ function DependenciesWorkspace() {
           </div>
 
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-muted p-1">
-            {(['all', 'internal', 'external', 'circular'] as const).map((cat) => (
+            {(['all', 'internal', 'external', 'circular', 'unresolved'] as const).map((cat) => (
               <button
                 key={cat}
                 type="button"
@@ -1036,9 +1026,9 @@ function DependenciesWorkspace() {
                   Files Involved
                 </p>
                 <div className="flex flex-col gap-1.5">
-                  {selectedCycle.filePaths.map((fp) => (
+                  {selectedCycle.filePaths.map((fp, idx) => (
                     <Button
-                      key={fp}
+                      key={`${selectedCycle.id}-${idx}-${fp}`}
                       asChild
                       variant="outline"
                       size="xs"
@@ -1284,9 +1274,9 @@ function DependenciesWorkspace() {
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {cycle.filePaths.map((filePath) => (
+                      {cycle.filePaths.map((filePath, idx) => (
                         <Button
-                          key={filePath}
+                          key={`${cycle.id}-${idx}-${filePath}`}
                           asChild
                           variant="outline"
                           size="xs"
@@ -1390,9 +1380,10 @@ function DependenciesWorkspace() {
 }
 
 export function DependenciesPage() {
+  const { id = 'repo-cloud-gateway' } = useParams<{ id: string }>();
   return (
     <ReactFlowProvider>
-      <DependenciesWorkspace />
+      <DependenciesWorkspace key={id} />
     </ReactFlowProvider>
   );
 }

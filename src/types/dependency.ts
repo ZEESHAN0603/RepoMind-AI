@@ -1,6 +1,6 @@
 import type { GroundingConfidence } from './repository';
 
-export type DependencyCategory = 'internal' | 'external' | 'circular';
+export type DependencyCategory = 'internal' | 'external' | 'circular' | 'unresolved';
 export type DependencyNodeType = 'module' | 'file' | 'package' | 'service';
 export type CycleSeverity = 'high' | 'medium' | 'low';
 
@@ -9,7 +9,7 @@ export interface DependencyModuleNode {
   label: string;
   filePath: string;
   nodeType: DependencyNodeType;
-  category: 'internal' | 'external';
+  category: 'internal' | 'external' | 'unresolved';
   language: string;
   exportsCount: number;
   position: { x: number; y: number };
@@ -47,6 +47,7 @@ export interface DependencyAnalysisData {
   internalCount: number;
   externalCount: number;
   circularCount: number;
+  unresolvedCount?: number;
   nodes: DependencyModuleNode[];
   relationships: DependencyRelationship[];
   cycles: CircularDependencyCycle[];

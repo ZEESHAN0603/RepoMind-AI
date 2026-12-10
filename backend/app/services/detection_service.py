@@ -147,8 +147,10 @@ class TechnologyDetectionService:
             bucket[lang]["files"] += 1
 
         # Incorporate GitHub /languages API byte statistics (which exclude vendored/doc/lock files)
-        # when non-empty; never overwrite reliable local evidence with an empty API response.
+        # when non-empty; never let stale GitHub metadata override actual local file evidence
+        # with languages that have zero tracked files in the repository.
         if github_languages:
+            has_local_code = any(st["files"] > 0 for st in code_stats.values())
             merged_code: Dict[str, Dict[str, int]] = {}
             for gh_lang, gh_bytes in github_languages.items():
                 if gh_bytes <= 0:
@@ -156,15 +158,15 @@ class TechnologyDetectionService:
                 if gh_lang in SECONDARY_DATA_DOC_LANGUAGES:
                     continue
                 tracked_files = code_stats.get(gh_lang, {}).get("files", 0)
+                if has_local_code and tracked_files == 0:
+                    continue
                 merged_code[gh_lang] = {"bytes": int(gh_bytes), "files": tracked_files}
 
-            # Preserve tracked code languages not reported by GitHub (e.g. SQL) only if GitHub omitted everything
+            for local_lang, st in code_stats.items():
+                if local_lang not in merged_code and st["files"] > 0 and st["bytes"] > 0:
+                    merged_code[local_lang] = dict(st)
+
             if merged_code:
-                for local_lang, st in code_stats.items():
-                    if local_lang not in merged_code and st["files"] > 0 and st["bytes"] > 0:
-                        # Keep small tracked languages only as supporting entries if needed,
-                        # or prioritize GitHub's canonical code bytes
-                        pass
                 code_stats = merged_code
 
         active_stats = code_stats if code_stats else secondary_stats

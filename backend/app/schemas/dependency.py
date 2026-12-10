@@ -20,7 +20,7 @@ class DependencyModuleNode(BaseModel):
     label: str
     file_path: str
     node_type: DependencyNodeType = "file"
-    category: Literal["internal", "external"] = "internal"
+    category: Literal["internal", "external", "unresolved"] = "internal"
     language: str = "Unknown"
     exports_count: int = 0
     position: Position = Field(default_factory=Position)

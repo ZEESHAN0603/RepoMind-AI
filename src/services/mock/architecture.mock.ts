@@ -404,24 +404,6 @@ function buildViews(): Record<ArchitectureViewMode, ArchitectureViewPayload> {
         },
       ],
     },
-    modules: {
-      viewMode: 'modules',
-      title: 'Module Dependencies',
-      subtitle: 'Internal TypeScript module boundaries, authentication helpers, and shared utilities.',
-      nodes: [
-        SYSTEM_NODES[2],
-        SYSTEM_NODES[3],
-        SYSTEM_NODES[4],
-        SYSTEM_NODES[5],
-        SYSTEM_NODES[6],
-      ],
-      edges: [
-        SYSTEM_EDGES[2],
-        SYSTEM_EDGES[3],
-        SYSTEM_EDGES[5],
-        SYSTEM_EDGES[6],
-      ],
-    },
   };
 }
 

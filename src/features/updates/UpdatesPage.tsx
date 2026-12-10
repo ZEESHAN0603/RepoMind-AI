@@ -3,9 +3,11 @@ import {
   AlertTriangle,
   ArrowRight,
   Bot,
+  Check,
   CheckCircle2,
   ChevronRight,
   Code2,
+  Copy,
   Cpu,
   ExternalLink,
   FileCode2,
@@ -45,6 +47,12 @@ import { APP_ROUTES } from '@/constants/routes';
 import { updatesService } from '@/services';
 import type { FileCategoryType, FileChangeType, ImpactLevelType, RepositoryUpdatesData } from '@/types';
 import { formatRelativeTime } from '@/utils/formatters';
+import {
+  getAnalyzedCommitDisplay,
+  getRemoteCommitDisplay,
+  getSyncStatusInfo,
+  getTimelineCommitDisplay,
+} from './updatesUtils';
 
 const CHANGE_BADGE: Record<
   FileChangeType,
@@ -114,6 +122,20 @@ export function UpdatesPage() {
   const [fileSearch, setFileSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [expandedDiffs, setExpandedDiffs] = useState<Record<string, boolean>>({});
+  const [copiedShaKey, setCopiedShaKey] = useState<string | null>(null);
+
+  const handleCopySha = async (sha: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(sha);
+      setCopiedShaKey(key);
+      toast.success('Copied full commit SHA');
+      window.setTimeout(() => {
+        setCopiedShaKey((prev) => (prev === key ? null : prev));
+      }, 1500);
+    } catch {
+      toast.error('Unable to copy commit SHA');
+    }
+  };
 
   const updatesQuery = useQuery({
     queryKey: ['repository-updates', id],
@@ -213,6 +235,9 @@ export function UpdatesPage() {
       toast.success('Analyzed report deleted.');
       setSelectedCommitSha(null);
       queryClient.invalidateQueries({ queryKey: ['repository-updates', id] });
+      queryClient.invalidateQueries({ queryKey: ['file-tree', id] });
+      queryClient.invalidateQueries({ queryKey: ['file-intelligence', id] });
+      queryClient.invalidateQueries({ queryKey: ['execution-workspace', id] });
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : 'Failed to delete analyzed report.');
@@ -342,81 +367,146 @@ export function UpdatesPage() {
       {/* Sync Status Cards */}
       {updatesQuery.isLoading || !data ? (
         <Skeleton className="h-24 w-full" />
-      ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-          <Card>
-            <CardHeader className="pb-1.5">
-              <CardTitle className="text-xs font-medium text-muted-foreground">
-                Currently Analyzed State
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="flex items-center gap-2 font-mono text-lg font-bold">
-              <GitCommit className="size-4 text-muted-foreground" />
-              {data.currentAnalyzedSha}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-1.5">
-              <CardTitle className="text-xs font-medium text-muted-foreground">
-                Latest Remote Reference
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="flex items-center gap-2 font-mono text-lg font-bold">
-              <GitCommit className="size-4 text-primary" />
-              {data.latestRemoteSha}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-1.5">
-              <CardTitle className="text-xs font-medium text-muted-foreground">
-                Synchronization
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              {data.remoteCheckFailed ? (
-                <div className="space-y-0.5">
-                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-destructive">
-                    <AlertTriangle className="size-4 shrink-0" />
-                    Sync Check Failed
-                  </span>
-                  {data.remoteCheckError && (
-                    <p className="text-[11px] text-muted-foreground line-clamp-2">
-                      {data.remoteCheckError}
-                    </p>
-                  )}
+      ) : (() => {
+        const analyzedDisplay = getAnalyzedCommitDisplay(data);
+        const remoteDisplay = getRemoteCommitDisplay(data);
+        const syncStatus = getSyncStatusInfo(data);
+        return (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+            <Card>
+              <CardHeader className="pb-1.5">
+                <CardTitle className="text-xs font-medium text-muted-foreground">
+                  Currently Analyzed State
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="flex items-center justify-between gap-2">
+                <div
+                  className="flex items-center gap-2 font-mono text-lg font-bold min-w-0"
+                  title={analyzedDisplay.tooltip}
+                >
+                  <GitCommit className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="truncate">{analyzedDisplay.shortLabel}</span>
                 </div>
-              ) : data.hasPendingUpdates ? (
-                <span className="text-sm font-semibold text-amber-600 dark:text-amber-400">
-                  Update Available · Analysis Ready
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-600 dark:text-emerald-400">
-                  <CheckCircle2 className="size-4" />
-                  Synchronized
-                </span>
-              )}
-            </CardContent>
-          </Card>
+                {analyzedDisplay.fullSha && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => handleCopySha(analyzedDisplay.fullSha!, 'analyzed')}
+                    aria-label={`Copy full analyzed commit SHA ${analyzedDisplay.fullSha}`}
+                    title={`Copy ${analyzedDisplay.fullSha}`}
+                  >
+                    {copiedShaKey === 'analyzed' ? (
+                      <Check className="size-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="size-3.5 text-muted-foreground" />
+                    )}
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
 
-          <Card>
-            <CardHeader className="pb-1.5">
-              <CardTitle className="text-xs font-medium text-muted-foreground">
-                Blast Radius Impact
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="flex items-center gap-2 text-lg font-bold font-mono">
-              <ShieldAlert className="size-4 text-amber-500" />
-              {activeRunDetail
-                ? activeRunDetail.impactMetrics.directlyAffected +
-                  activeRunDetail.impactMetrics.indirectlyAffected
-                : 0}{' '}
-              <span className="text-xs font-normal text-muted-foreground">dependents</span>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+            <Card>
+              <CardHeader className="pb-1.5">
+                <CardTitle className="text-xs font-medium text-muted-foreground">
+                  Latest Remote Reference
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="flex items-center justify-between gap-2">
+                <div
+                  className="flex items-center gap-2 font-mono text-lg font-bold min-w-0"
+                  title={remoteDisplay.tooltip}
+                >
+                  <GitCommit className="size-4 shrink-0 text-primary" />
+                  <span className="truncate">{remoteDisplay.shortLabel}</span>
+                </div>
+                {remoteDisplay.fullSha && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => handleCopySha(remoteDisplay.fullSha!, 'remote')}
+                    aria-label={`Copy full remote commit SHA ${remoteDisplay.fullSha}`}
+                    title={`Copy ${remoteDisplay.fullSha}`}
+                  >
+                    {copiedShaKey === 'remote' ? (
+                      <Check className="size-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="size-3.5 text-muted-foreground" />
+                    )}
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-1.5">
+                <CardTitle className="text-xs font-medium text-muted-foreground">
+                  Synchronization
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                {syncStatus.kind === 'remote_unavailable' ? (
+                  <div className="space-y-0.5">
+                    <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-destructive">
+                      <AlertTriangle className="size-4 shrink-0" />
+                      {syncStatus.label}
+                    </span>
+                    {syncStatus.detail && (
+                      <p className="text-[11px] text-muted-foreground line-clamp-2">
+                        {syncStatus.detail}
+                      </p>
+                    )}
+                  </div>
+                ) : syncStatus.kind === 'update_available' || syncStatus.kind === 'stale' ? (
+                  <div className="space-y-0.5">
+                    <span className="text-sm font-semibold text-amber-600 dark:text-amber-400">
+                      {syncStatus.label}
+                    </span>
+                    {syncStatus.detail && (
+                      <p className="text-[11px] text-muted-foreground line-clamp-2">
+                        {syncStatus.detail}
+                      </p>
+                    )}
+                  </div>
+                ) : syncStatus.kind === 'unlinked' ? (
+                  <div className="space-y-0.5">
+                    <span className="text-sm font-semibold text-muted-foreground">
+                      {syncStatus.label}
+                    </span>
+                    {syncStatus.detail && (
+                      <p className="text-[11px] text-muted-foreground line-clamp-2">
+                        {syncStatus.detail}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+                    <CheckCircle2 className="size-4" />
+                    {syncStatus.label}
+                  </span>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-1.5">
+                <CardTitle className="text-xs font-medium text-muted-foreground">
+                  Blast Radius Impact
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="flex items-center gap-2 text-lg font-bold font-mono">
+                <ShieldAlert className="size-4 text-amber-500" />
+                {activeRunDetail
+                  ? activeRunDetail.impactMetrics.directlyAffected +
+                    activeRunDetail.impactMetrics.indirectlyAffected
+                  : 0}{' '}
+                <span className="text-xs font-normal text-muted-foreground">dependents</span>
+              </CardContent>
+            </Card>
+          </div>
+        );
+      })()}
 
       {/* Synchronization Error Banner */}
       {!updatesQuery.isLoading && data?.remoteCheckFailed && (
@@ -547,9 +637,17 @@ export function UpdatesPage() {
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-xs font-bold text-primary">
-                            {commit.shortSha}
-                          </span>
+                          {(() => {
+                            const timelineDisplay = getTimelineCommitDisplay(commit);
+                            return (
+                              <span
+                                className="font-mono text-xs font-bold text-primary"
+                                title={timelineDisplay.tooltip}
+                              >
+                                {timelineDisplay.shortLabel}
+                              </span>
+                            );
+                          })()}
                           <span
                             className={cn(
                               'rounded px-1.5 py-0.5 text-[10px] font-medium border',
@@ -723,16 +821,42 @@ export function UpdatesPage() {
                 <CardHeader className="border-b border-border pb-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <CardTitle className="text-base flex flex-wrap items-center gap-2">
-                        <span>
-                          {activeCommit.isGitHubCommit || activeCommit.htmlUrl
-                            ? `Commit ${activeCommit.shortSha} Analysis`
-                            : `Analysis Run ${activeCommit.shortSha}`}
-                        </span>
-                        <span className="font-mono text-xs font-normal text-muted-foreground">
-                          ({activeCommit.sha.slice(0, 12)})
-                        </span>
-                      </CardTitle>
+                      {(() => {
+                        const activeDisplay = getTimelineCommitDisplay(activeCommit);
+                        return (
+                          <CardTitle className="text-base flex flex-wrap items-center gap-2">
+                            <span>
+                              {activeDisplay.isGitSha
+                                ? `Commit ${activeDisplay.shortLabel} Analysis`
+                                : `Analysis ${activeDisplay.shortLabel}`}
+                            </span>
+                            {activeDisplay.fullSha && (
+                              <>
+                                <span
+                                  className="font-mono text-xs font-normal text-muted-foreground"
+                                  title={activeDisplay.tooltip}
+                                >
+                                  ({activeDisplay.shortLabel})
+                                </span>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  onClick={() => handleCopySha(activeDisplay.fullSha!, 'active-detail')}
+                                  aria-label={`Copy full commit SHA ${activeDisplay.fullSha}`}
+                                  title={`Copy ${activeDisplay.fullSha}`}
+                                >
+                                  {copiedShaKey === 'active-detail' ? (
+                                    <Check className="size-3.5 text-emerald-500" />
+                                  ) : (
+                                    <Copy className="size-3.5 text-muted-foreground" />
+                                  )}
+                                </Button>
+                              </>
+                            )}
+                          </CardTitle>
+                        );
+                      })()}
                       <CardDescription className="mt-1 whitespace-pre-wrap break-words">
                         {activeCommit.message}
                       </CardDescription>

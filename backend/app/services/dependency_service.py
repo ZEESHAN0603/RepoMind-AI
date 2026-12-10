@@ -129,7 +129,8 @@ class DependencyService:
 
         for rel in analysis_data.relationships:
             src_id = file_path_to_id.get(rel.source_path, "")
-            tgt_id = file_path_to_id.get(rel.target_path) if rel.category == "internal" else None
+            is_internal_rel = rel.category in ("internal", "circular")
+            tgt_id = file_path_to_id.get(rel.target_path) if is_internal_rel else None
 
             if not src_id:
                 continue
@@ -140,7 +141,7 @@ class DependencyService:
                     source_file_id=src_id,
                     target_file_id=tgt_id,
                     source_path=rel.source_path,
-                    target_path=rel.target_path if rel.category == "internal" else None,
+                    target_path=rel.target_path if is_internal_rel else None,
                     target_module=rel.target_module,
                     dependency_type="package" if rel.category == "external" else "file",
                     category=rel.category,

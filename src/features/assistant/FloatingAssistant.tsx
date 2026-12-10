@@ -29,6 +29,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  clampPosition,
+  getResponsivePanelSize,
+  normalizeAssistantError,
+  resolveConversationsForRepo,
+} from "@/features/assistant/assistantUtils";
 import { getRepositoryRoute } from "@/constants/routes";
 import { cn } from "@/lib/utils";
 import { assistantService } from "@/services";
@@ -37,49 +43,6 @@ import type { AssistantConversation } from "@/types";
 interface FloatingAssistantProps {
   repositoryId: string;
   repositoryName?: string;
-}
-
-const COMPACT_SIZE = { width: 420, height: 540 };
-const EXPANDED_SIZE = { width: 580, height: 680 };
-const VIEWPORT_MARGIN = 12;
-
-function getResponsivePanelSize(isExpanded: boolean): {
-  width: number;
-  height: number;
-} {
-  const target = isExpanded ? EXPANDED_SIZE : COMPACT_SIZE;
-  if (typeof window === "undefined") return target;
-  return {
-    width: Math.min(
-      target.width,
-      Math.max(280, window.innerWidth - VIEWPORT_MARGIN * 2),
-    ),
-    height: Math.min(
-      target.height,
-      Math.max(360, window.innerHeight - VIEWPORT_MARGIN * 2),
-    ),
-  };
-}
-
-function clampPosition(
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-): { x: number; y: number } {
-  if (typeof window === "undefined") return { x, y };
-  const maxX = Math.max(
-    VIEWPORT_MARGIN,
-    window.innerWidth - width - VIEWPORT_MARGIN,
-  );
-  const maxY = Math.max(
-    VIEWPORT_MARGIN,
-    window.innerHeight - height - VIEWPORT_MARGIN,
-  );
-  return {
-    x: Math.min(Math.max(VIEWPORT_MARGIN, x), maxX),
-    y: Math.min(Math.max(VIEWPORT_MARGIN, y), maxY),
-  };
 }
 
 export function FloatingAssistant({
@@ -159,15 +122,22 @@ export function FloatingAssistant({
     enabled: isOpen,
   });
 
+  const scopedConversations = resolveConversationsForRepo(
+    convQuery.data,
+    repositoryId,
+  );
+
   useEffect(() => {
-    const list = convQuery.data;
-    if (list && list.length > 0 && !list.some((c) => c.id === activeConvId)) {
-      setActiveConvId(list[0].id);
+    if (
+      scopedConversations.length > 0 &&
+      !scopedConversations.some((c) => c.id === activeConvId)
+    ) {
+      setActiveConvId(scopedConversations[0].id);
     }
-  }, [convQuery.data, activeConvId]);
+  }, [scopedConversations, activeConvId]);
 
   const activeConversation =
-    convQuery.data?.find((c) => c.id === activeConvId) ?? null;
+    scopedConversations.find((c) => c.id === activeConvId) ?? null;
 
   useEffect(() => {
     if (isOpen) {
@@ -189,6 +159,9 @@ export function FloatingAssistant({
         setActiveConvId(convId);
       }
       const reply = await assistantService.sendMessage(repositoryId, convId, text);
+      if (!reply.content || !reply.content.trim()) {
+        throw new Error("The AI provider returned an empty response. Please retry.");
+      }
       return { convId, text, reply };
     },
     onSuccess: ({ convId, text, reply }) => {
@@ -238,11 +211,7 @@ export function FloatingAssistant({
     },
     onError: (err, text) => {
       setLastFailedPrompt(text);
-      setSendError(
-        err instanceof Error
-          ? err.message
-          : "Failed to generate assistant response.",
-      );
+      setSendError(normalizeAssistantError(err));
     },
   });
 
@@ -428,14 +397,14 @@ export function FloatingAssistant({
       </div>
 
       {/* Conversation Switcher */}
-      {convQuery.data && convQuery.data.length > 1 && (
+      {scopedConversations.length > 1 && (
         <div className="shrink-0 border-b border-border bg-background/60 px-3 py-1.5">
           <Select value={activeConvId} onValueChange={setActiveConvId}>
             <SelectTrigger className="h-7 w-full text-xs">
               <SelectValue placeholder="Select conversation" />
             </SelectTrigger>
             <SelectContent>
-              {convQuery.data.map((conv) => (
+              {scopedConversations.map((conv) => (
                 <SelectItem key={conv.id} value={conv.id} className="text-xs">
                   <span className="truncate">{conv.title}</span>
                 </SelectItem>
@@ -521,7 +490,7 @@ export function FloatingAssistant({
                       {msg.citations.map((cit, citIdx) => (
                         <Link
                           key={`${cit.filePath}-${cit.startLine}-${citIdx}`}
-                          to={`${getRepositoryRoute(repositoryId, "explorer")}?file=${encodeURIComponent(cit.filePath)}`}
+                          to={`${getRepositoryRoute(repositoryId, "explorer")}?file=${encodeURIComponent(cit.filePath)}${cit.startLine ? `&line=${cit.startLine}` : ''}`}
                           className="inline-flex items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-primary hover:bg-muted transition-colors max-w-full"
                         >
                           <FileCode2 className="size-2.5 shrink-0" />

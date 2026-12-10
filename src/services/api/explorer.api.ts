@@ -1,4 +1,8 @@
-import type { ExplorerService } from './intelligence.service';
+import type {
+  ExplorerService,
+  FileIntelligenceOptions,
+  FileTreeOptions,
+} from './intelligence.service';
 import type { CodeSymbol, FileIntelligence, RepositoryFileNode } from '@/types';
 import { apiFetch } from './client';
 
@@ -45,7 +49,7 @@ const EXTENSION_MONACO_LANG: Record<string, string> = {
   dockerfile: 'dockerfile',
 };
 
-function resolveMonacoLanguage(filePath: string, backendLanguage?: string | null): string {
+export function resolveMonacoLanguage(filePath: string, backendLanguage?: string | null): string {
   const fileName = filePath.split('/').pop()?.toLowerCase() ?? '';
   if (fileName === 'dockerfile') return 'dockerfile';
   const ext = fileName.includes('.') ? fileName.split('.').pop() ?? '' : '';
@@ -69,13 +73,50 @@ function mapSymbolKind(symbolType: string): CodeSymbol['kind'] {
   return 'function';
 }
 
+function mapTreeNode(raw: any): RepositoryFileNode {
+  return {
+    id: raw.id,
+    name: raw.name,
+    path: raw.path,
+    type: raw.type === 'folder' ? 'folder' : 'file',
+    language: raw.language ?? undefined,
+    sizeBytes: raw.size_bytes ?? raw.sizeBytes ?? 0,
+    isBinary: Boolean(raw.is_binary ?? raw.isBinary),
+    hasChildren: Boolean(
+      raw.has_children ??
+        raw.hasChildren ??
+        (Array.isArray(raw.children) && raw.children.length > 0)
+    ),
+    children: Array.isArray(raw.children) ? raw.children.map(mapTreeNode) : undefined,
+  };
+}
+
 export class ApiExplorerService implements ExplorerService {
   async getFileTree(
     repositoryId: string,
-    maxDepth?: number
+    maxDepthOrOptions?: number | FileTreeOptions
   ): Promise<RepositoryFileNode[]> {
-    const query = maxDepth !== undefined ? `?max_depth=${maxDepth}` : '';
-    const res = await apiFetch(`/repositories/${repositoryId}/files${query}`);
+    const options: FileTreeOptions =
+      typeof maxDepthOrOptions === 'number'
+        ? { maxDepth: maxDepthOrOptions }
+        : maxDepthOrOptions ?? {};
+
+    const params = new URLSearchParams();
+    if (options.maxDepth !== undefined) {
+      params.set('max_depth', String(options.maxDepth));
+    }
+    if (options.parentPath !== undefined) {
+      params.set('parent_path', options.parentPath);
+    }
+    if (options.search !== undefined && options.search.trim()) {
+      params.set('search', options.search.trim());
+    }
+
+    const qs = params.toString();
+    const res = await apiFetch(
+      `/repositories/${repositoryId}/files${qs ? `?${qs}` : ''}`,
+      { signal: options.signal }
+    );
     if (!res.ok) {
       const errJson = await res.json().catch(() => null);
       throw new Error(
@@ -87,16 +128,20 @@ export class ApiExplorerService implements ExplorerService {
 
     const data = await res.json();
     if (!Array.isArray(data)) return [];
-    return data;
+    return data.map(mapTreeNode);
   }
 
   async getFileIntelligence(
     repositoryId: string,
-    filePath: string
+    filePath: string,
+    options?: FileIntelligenceOptions
   ): Promise<FileIntelligence> {
-    const res = await apiFetch(
-      `/repositories/${repositoryId}/files/content?path=${encodeURIComponent(filePath)}`
-    );
+    const snapshotId = options?.snapshotId ?? undefined;
+    const endpoint = snapshotId
+      ? `/repositories/${repositoryId}/snapshots/${encodeURIComponent(snapshotId)}/files/content?path=${encodeURIComponent(filePath)}`
+      : `/repositories/${repositoryId}/files/content?path=${encodeURIComponent(filePath)}`;
+
+    const res = await apiFetch(endpoint, { signal: options?.signal });
 
     if (!res.ok) {
       const errJson = await res.json().catch(() => null);
@@ -108,6 +153,42 @@ export class ApiExplorerService implements ExplorerService {
     }
 
     const data = await res.json();
+    if (snapshotId) {
+      const language = resolveMonacoLanguage(filePath, data.language);
+      const isBinary = Boolean(data.is_binary);
+      const isTruncated = Boolean(data.is_truncated);
+      const sourceAvailable = !isBinary;
+      const notice =
+        typeof data.notice === 'string'
+          ? data.notice
+          : 'Repository intelligence and AI analysis still reflect the latest ingested snapshot.';
+
+      return {
+        path: data.path || filePath,
+        language,
+        content: typeof data.content === 'string' ? data.content : '',
+        explanation: isBinary
+          ? `Binary file (${data.size_bytes ?? 0} bytes) in historical snapshot preview. Source preview is disabled.`
+          : `Historical snapshot preview (${data.line_count ?? 0} lines). ${notice}`,
+        confidence: 'verified',
+        symbols: [],
+        relatedFiles: [],
+        dependencies: [],
+        sourceReferences: [],
+        isBinary,
+        isTruncated,
+        sourceAvailable,
+        sourceUnavailableReason: isBinary
+          ? 'Binary file preview is disabled.'
+          : undefined,
+        sizeBytes: data.size_bytes ?? 0,
+        lineCount: data.line_count ?? 0,
+        snapshotContext: data.snapshot_context || 'historical_preview',
+        snapshotId: data.snapshot_id || snapshotId,
+        commitSha: data.commit_sha ?? undefined,
+      };
+    }
+
     const rawSymbols = Array.isArray(data.symbols) ? data.symbols : [];
     const symbols: CodeSymbol[] = rawSymbols.map((sym: any) => ({
       id: sym.id,
@@ -163,6 +244,7 @@ export class ApiExplorerService implements ExplorerService {
       sourceUnavailableReason,
       sizeBytes: data.size_bytes ?? 0,
       lineCount: data.line_count ?? 0,
+      snapshotContext: data.snapshot_context || 'latest',
     };
   }
 }
