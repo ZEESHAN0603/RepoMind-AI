@@ -20,8 +20,8 @@ export class ApiUpdatesService implements UpdatesService {
       if (res.status === 404) {
         return {
           repositoryId,
-          currentAnalyzedSha: 'latest',
-          latestRemoteSha: 'latest',
+          currentAnalyzedSha: null,
+          latestRemoteSha: null,
           hasPendingUpdates: false,
           totalRuns: 0,
           commitHistoryPage: page,
@@ -138,8 +138,9 @@ export class ApiUpdatesService implements UpdatesService {
 
     return {
       repositoryId,
-      currentAnalyzedSha: raw.current_commit_sha || (commits[0]?.shortSha ?? 'main'),
-      latestRemoteSha: raw.latest_remote_sha || (commits[0]?.shortSha ?? 'main'),
+      sourceType: raw.source_type ?? undefined,
+      currentAnalyzedSha: raw.current_commit_sha ?? null,
+      latestRemoteSha: raw.latest_remote_sha ?? null,
       hasPendingUpdates: raw.has_pending_updates ?? false,
       remoteCheckFailed: raw.remote_check_failed ?? false,
       remoteCheckError: raw.remote_check_error ?? null,

@@ -14,7 +14,7 @@ import {
   useReactFlow,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   AlertTriangle,
@@ -78,7 +78,9 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { getRepositoryRoute } from '@/constants/routes';
 import { cn } from '@/lib/utils';
 import { executionService, repositoryService } from '@/services';
+import { apiFetch } from '@/services/api/client';
 import { useThemeStore } from '@/stores/theme.store';
+import { buildExplorerNodeLink, hasValidSourceLocation } from './executionUtils';
 import type {
   ExecutionExplanationResponse,
   ExecutionFunctionSymbol,
@@ -192,12 +194,61 @@ const nodeTypes = {
 
 function ExecutionTracingWorkspace() {
   const { id = 'repo-cloud-gateway' } = useParams<{ id: string }>();
+  const queryClient = useQueryClient();
   const theme = useThemeStore((state) => state.theme);
   const { zoomIn, zoomOut, fitView, setCenter } = useReactFlow();
 
   const repoQuery = useQuery({
     queryKey: ['repository', id],
     queryFn: () => repositoryService.getRepository(id),
+  });
+
+  const snapshotsQuery = useQuery({
+    queryKey: ['repository-snapshots', id],
+    queryFn: async () => {
+      const res = await apiFetch(`/repositories/${id}/snapshots`);
+      if (!res.ok) return [] as Array<{
+        id: string;
+        commit_sha?: string | null;
+        snapshot_tag: string;
+        is_latest: boolean;
+        is_active: boolean;
+      }>;
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    },
+    enabled: Boolean(id),
+  });
+
+  const activeSnap = useMemo(
+    () => snapshotsQuery.data?.find((s) => s.is_active) ?? null,
+    [snapshotsQuery.data]
+  );
+  const isHistoricalPreview = Boolean(activeSnap && !activeSnap.is_latest);
+
+  const selectLatestMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiFetch(`/repositories/${id}/snapshots/select-latest`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => null);
+        throw new Error(
+          err?.error?.message || err?.detail || 'Failed to return to latest snapshot.'
+        );
+      }
+      return res.json();
+    },
+    onSuccess: () => {
+      toast.success('Returned to latest snapshot.');
+      queryClient.invalidateQueries({ queryKey: ['repository-snapshots', id] });
+      queryClient.invalidateQueries({ queryKey: ['file-intelligence', id] });
+    },
+    onError: (err: unknown) => {
+      toast.error(
+        err instanceof Error ? err.message : 'Failed to return to latest snapshot.'
+      );
+    },
   });
 
   const workspaceQuery = useQuery({
@@ -224,6 +275,14 @@ function ExecutionTracingWorkspace() {
 
   const traces = workspaceQuery.data?.traces ?? [];
   const functions = workspaceQuery.data?.functions ?? [];
+
+  // Reset local selection when switching repositories
+  useEffect(() => {
+    setSelectedEntryId('');
+    setSelectedNodeId(null);
+    setTraceHistory([]);
+    setExpandedNodeIds(new Set());
+  }, [id]);
 
   const filteredTraces = useMemo(() => {
     const eq = endpointSearch.trim().toLowerCase();
@@ -635,6 +694,65 @@ function ExecutionTracingWorkspace() {
 
   return (
     <PageFadeIn className="space-y-4">
+      {/* B7-HF Historical Snapshot Consistency Notice */}
+      {isHistoricalPreview && activeSnap && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs">
+          <div className="flex items-start gap-2.5">
+            <History className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <div className="space-y-0.5">
+              <div className="font-semibold text-foreground">
+                Historical file preview active:{' '}
+                <span className="font-mono">
+                  {activeSnap.commit_sha
+                    ? activeSnap.commit_sha.slice(0, 7)
+                    : activeSnap.snapshot_tag}
+                </span>
+              </div>
+              <p className="text-muted-foreground">
+                Execution tracing and call graphs reflect the latest ingested snapshot, not the historical preview workspace.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => selectLatestMutation.mutate()}
+            disabled={selectLatestMutation.isPending}
+          >
+            Return to latest snapshot
+          </Button>
+        </div>
+      )}
+
+      {/* Stale / Partial Result Notices */}
+      {workspaceQuery.data?.isStale && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-200">
+          <span className="inline-flex items-center gap-2">
+            <AlertTriangle className="size-4 shrink-0" />
+            Execution trace cache may be out of date with the latest repository analysis.
+          </span>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={handleTriggerAnalysis}
+            disabled={isAnalyzing}
+          >
+            Refresh Analysis
+          </Button>
+        </div>
+      )}
+
+      {(activeTrace?.isTruncated || workspaceQuery.data?.isTruncated) && (
+        <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
+          <AlertTriangle className="size-3.5 shrink-0 text-amber-500" />
+          <span>
+            Partial execution graph displayed:{' '}
+            {activeTrace?.truncationReason ||
+              'Graph depth or node count bounded for responsive rendering.'}
+          </span>
+        </div>
+      )}
+
       {/* Top Section */}
       <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 surface-card">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -785,18 +903,23 @@ function ExecutionTracingWorkspace() {
               </SelectTrigger>
               <SelectContent>
                 {(filteredTraces.length > 0 ? filteredTraces : traces).map(
-                  (trace) => (
-                    <SelectItem
-                      key={trace.flow.id}
-                      value={trace.flow.id}
-                      className="text-xs"
-                    >
-                      <span className="font-medium">{trace.flow.title}</span>
-                      <span className="ml-2 font-mono text-muted-foreground">
-                        ({trace.flow.entryPoint})
-                      </span>
-                    </SelectItem>
-                  )
+                  (trace) => {
+                    const rootFile = trace.nodes?.[0]?.filePath?.split('/').pop();
+                    return (
+                      <SelectItem
+                        key={trace.flow.id}
+                        value={trace.flow.id}
+                        className="text-xs"
+                      >
+                        <span className="font-medium">{trace.flow.title}</span>
+                        {rootFile && (
+                          <span className="ml-2 font-mono text-muted-foreground">
+                            ({rootFile})
+                          </span>
+                        )}
+                      </SelectItem>
+                    );
+                  }
                 )}
               </SelectContent>
             </Select>
@@ -1078,7 +1201,7 @@ function ExecutionTracingWorkspace() {
                               </span>
                               {step.filePath && (
                                 <Link
-                                  to={`${getRepositoryRoute(id, 'explorer')}?file=${encodeURIComponent(step.filePath)}`}
+                                  to={`${getRepositoryRoute(id, 'explorer')}?file=${encodeURIComponent(step.filePath)}${step.lineNumber ? `&line=${step.lineNumber}` : ''}`}
                                   onClick={(e) => e.stopPropagation()}
                                   className="inline-flex items-center gap-1 text-primary hover:underline"
                                 >
@@ -1402,14 +1525,28 @@ function ExecutionTracingWorkspace() {
                     </div>
                   </div>
 
-                  <Button asChild size="sm" className="w-full mb-2">
-                    <Link
-                      to={`${getRepositoryRoute(id, 'explorer')}?file=${encodeURIComponent(selectedDetails.filePath)}`}
-                    >
-                      Open in Project Explorer
-                      <ExternalLink className="ml-1.5 size-3.5" />
-                    </Link>
-                  </Button>
+                  {(() => {
+                    const explorerUrl = buildExplorerNodeLink(
+                      id,
+                      selectedDetails.filePath,
+                      selectedDetails.lineNumber
+                    );
+                    if (!explorerUrl || !hasValidSourceLocation(selectedDetails.filePath, selectedDetails.lineNumber)) {
+                      return (
+                        <Button size="sm" variant="outline" className="w-full mb-2" disabled>
+                          Source location unavailable
+                        </Button>
+                      );
+                    }
+                    return (
+                      <Button asChild size="sm" className="w-full mb-2">
+                        <Link to={explorerUrl}>
+                          Open in Project Explorer
+                          <ExternalLink className="ml-1.5 size-3.5" />
+                        </Link>
+                      </Button>
+                    );
+                  })()}
                 </div>
               )}
                 </div>

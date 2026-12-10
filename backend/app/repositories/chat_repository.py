@@ -16,7 +16,8 @@ class ChatRepository:
     async def create_conversation(self, conversation: ChatConversation) -> ChatConversation:
         self.session.add(conversation)
         await self.session.flush()
-        return conversation
+        loaded = await self.get_conversation(conversation.id)
+        return loaded or conversation
 
     async def get_conversation(self, conversation_id: str) -> Optional[ChatConversation]:
         query = (

@@ -703,6 +703,10 @@ class UpdateService:
             doc_repo = DocumentationRepository(session)
             await doc_repo.mark_documents_as_stale(repository_id, list(impacted_doc_types))
 
+        if "architecture" in impacted_doc_types:
+            from app.repositories.architecture_repository import ArchitectureRepository
+            await ArchitectureRepository(session).delete_snapshot_by_repo(repository_id)
+
         await session.commit()
 
         # Create updated version snapshot on disk

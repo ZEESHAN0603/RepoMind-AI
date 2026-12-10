@@ -155,6 +155,7 @@ export function RepositoryOverviewPage() {
       setPreviewResult(null);
       setPreviewError(null);
       queryClient.invalidateQueries({ queryKey: ['repository-snapshots', id] });
+      queryClient.invalidateQueries({ queryKey: ['file-intelligence', id] });
     },
     onError: (err: unknown) => {
       toast.error(err instanceof Error ? err.message : 'Failed to select historical file preview.');
@@ -178,6 +179,7 @@ export function RepositoryOverviewPage() {
       setPreviewError(null);
       setPreviewPath('');
       queryClient.invalidateQueries({ queryKey: ['repository-snapshots', id] });
+      queryClient.invalidateQueries({ queryKey: ['file-intelligence', id] });
     },
     onError: (err: unknown) => {
       toast.error(err instanceof Error ? err.message : 'Failed to return to latest snapshot.');

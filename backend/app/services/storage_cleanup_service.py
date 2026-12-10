@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -62,6 +62,8 @@ class StorageCleanupService:
 
         current_time = now or datetime.now(timezone.utc)
         batch_limit = max_batch or settings.CLEANUP_SWEEP_BATCH_SIZE
+        bind = session.get_bind()
+        is_postgres = bind is not None and bind.dialect.name == "postgresql"
 
         stmt = (
             select(StorageCleanupTask)
@@ -76,6 +78,8 @@ class StorageCleanupService:
             .order_by(StorageCleanupTask.created_at.asc())
             .limit(batch_limit)
         )
+        if is_postgres:
+            stmt = stmt.with_for_update(skip_locked=True)
         tasks = list((await session.execute(stmt)).scalars().all())
 
         summary = {
@@ -87,6 +91,18 @@ class StorageCleanupService:
         }
 
         for task in tasks:
+            claim_res = await session.execute(
+                update(StorageCleanupTask)
+                .where(
+                    StorageCleanupTask.id == task.id,
+                    StorageCleanupTask.status.in_(("pending", "failed")),
+                    StorageCleanupTask.attempt_count == task.attempt_count,
+                )
+                .values(status="processing")
+            )
+            if (claim_res.rowcount or 0) == 0:
+                continue
+
             summary["processed"] += 1
             task.attempt_count += 1
 

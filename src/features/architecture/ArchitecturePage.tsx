@@ -60,15 +60,20 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import {
+  computeDeterministicLayout,
+  resolveViewPayload,
+} from '@/features/architecture/architectureUtils';
 import { getRepositoryRoute } from '@/constants/routes';
 import { cn } from '@/lib/utils';
 import { architectureService } from '@/services';
 import { useThemeStore } from '@/stores/theme.store';
-import type {
-  ArchNodeCategory,
-  ArchitectureNodeData,
-  ArchitectureViewMode,
-  GroundingConfidence,
+import {
+  ARCHITECTURE_VIEW_MODES,
+  type ArchNodeCategory,
+  type ArchitectureNodeData,
+  type ArchitectureViewMode,
+  type GroundingConfidence,
 } from '@/types';
 
 type ArchRFNodeData = ArchitectureNodeData & {
@@ -197,14 +202,7 @@ function explainEdgeInPlainLanguage(
   return `${sourceLabel} imports code from ${targetLabel}. ${basis}`;
 }
 
-const VIEW_MODES: { id: ArchitectureViewMode; label: string }[] = [
-  { id: 'system', label: 'System Overview' },
-  { id: 'frontend', label: 'Frontend Architecture' },
-  { id: 'backend', label: 'Backend Architecture' },
-  { id: 'api', label: 'API Connections' },
-  { id: 'database', label: 'Database Relationships' },
-  { id: 'modules', label: 'Module Dependencies' },
-];
+const VIEW_MODES = ARCHITECTURE_VIEW_MODES;
 
 function ArchNodeComponent({ data, selected }: NodeProps<CustomArchNode>) {
   const meta = CATEGORY_META[data.category] ?? CATEGORY_META.internal;
@@ -269,7 +267,6 @@ function ArchitectureWorkspace() {
   const [hiddenCategories, setHiddenCategories] = useState<Set<ArchNodeCategory>>(
     new Set()
   );
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [confidenceFilter, setConfidenceFilter] = useState<'all' | GroundingConfidence>(
     'all'
   );
@@ -292,23 +289,10 @@ function ArchitectureWorkspace() {
     },
   });
 
-  const activeViewPayload = useMemo(() => {
-    const data = graphQuery.data;
-    if (!data) return null;
-    return data.views?.[viewMode] ?? {
-      viewMode,
-      title: 'System Overview',
-      subtitle: '',
-      nodes: data.nodes,
-      edges: data.edges,
-    };
-  }, [graphQuery.data, viewMode]);
-
-  const availableGroups = useMemo(() => {
-    const set = new Set<string>();
-    activeViewPayload?.nodes.forEach((n) => set.add(n.group));
-    return Array.from(set);
-  }, [activeViewPayload]);
+  const activeViewPayload = useMemo(
+    () => resolveViewPayload(graphQuery.data, id, viewMode),
+    [graphQuery.data, id, viewMode]
+  );
 
   const presentCategories = useMemo(() => {
     const set = new Set<ArchNodeCategory>();
@@ -321,7 +305,6 @@ function ArchitectureWorkspace() {
     const q = search.trim().toLowerCase();
     return raw.filter((n) => {
       if (hiddenCategories.has(n.category)) return false;
-      if (collapsedGroups.has(n.group)) return false;
       if (
         q &&
         !n.label.toLowerCase().includes(q) &&
@@ -332,7 +315,7 @@ function ArchitectureWorkspace() {
       }
       return true;
     });
-  }, [activeViewPayload, hiddenCategories, collapsedGroups, search]);
+  }, [activeViewPayload, hiddenCategories, search]);
 
   const visibleNodeIds = useMemo(
     () => new Set(filteredRawNodes.map((n) => n.id)),
@@ -353,6 +336,11 @@ function ArchitectureWorkspace() {
     }
     return map;
   }, [filteredRawNodes]);
+
+  const laidOutRawNodes = useMemo(
+    () => computeDeterministicLayout(filteredRawNodes),
+    [filteredRawNodes]
+  );
 
   const computedGraph = useMemo(() => {
     const rawEdges = (activeViewPayload?.edges ?? []).filter((e) => {
@@ -512,38 +500,16 @@ function ArchitectureWorkspace() {
       }
     }
 
-    const colCounters = new Map<number, number>();
-    const hasOverlap = (() => {
-      for (let i = 0; i < filteredRawNodes.length; i++) {
-        for (let j = i + 1; j < filteredRawNodes.length; j++) {
-          const a = filteredRawNodes[i].position;
-          const b = filteredRawNodes[j].position;
-          if (Math.abs(a.x - b.x) < 220 && Math.abs(a.y - b.y) < 110) {
-            return true;
-          }
-        }
-      }
-      return false;
-    })();
-
-    const nodes: CustomArchNode[] = filteredRawNodes.map((node) => {
+    const nodes: CustomArchNode[] = laidOutRawNodes.map((node) => {
       const isSelected = node.id === selectedNodeId;
       const isConnected = connectedNodeIds.has(node.id);
       const isDimmed =
         selectedNodeId !== null && !isSelected && !isConnected;
 
-      let pos = node.position;
-      if (hasOverlap) {
-        const col = CATEGORY_META[node.category]?.column ?? 2;
-        const row = colCounters.get(col) ?? 0;
-        colCounters.set(col, row + 1);
-        pos = { x: 50 + col * 310, y: 60 + row * 155 };
-      }
-
       return {
         id: node.id,
         type: 'archNode',
-        position: pos,
+        position: node.position,
         selected: isSelected,
         data: {
           ...node,
@@ -599,6 +565,7 @@ function ArchitectureWorkspace() {
   }, [
     activeViewPayload,
     filteredRawNodes,
+    laidOutRawNodes,
     visibleNodeIds,
     confidenceFilter,
     selectedNodeId,
@@ -625,7 +592,6 @@ function ArchitectureWorkspace() {
   const handleViewChange = (nextView: ArchitectureViewMode) => {
     setViewMode(nextView);
     setSelectedNodeId(null);
-    setCollapsedGroups(new Set());
     setHiddenCategories(new Set());
     if (nextView !== 'system') {
       setGranularity('files');
@@ -637,7 +603,6 @@ function ArchitectureWorkspace() {
 
   const handleResetLayout = useCallback(() => {
     setHiddenCategories(new Set());
-    setCollapsedGroups(new Set());
     setConfidenceFilter('all');
     setSearch('');
     setSelectedNodeId(null);
@@ -672,15 +637,6 @@ function ArchitectureWorkspace() {
       const next = new Set(prev);
       if (next.has(cat)) next.delete(cat);
       else next.add(cat);
-      return next;
-    });
-  };
-
-  const toggleGroupCollapse = (group: string) => {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(group)) next.delete(group);
-      else next.add(group);
       return next;
     });
   };
@@ -862,34 +818,6 @@ function ArchitectureWorkspace() {
               </SelectContent>
             </Select>
           </div>
-
-          {/* Group Collapse / Expand Pills */}
-          {availableGroups.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="text-muted-foreground font-medium mr-1">
-                Groups:
-              </span>
-              {availableGroups.map((group) => {
-                const collapsed = collapsedGroups.has(group);
-                return (
-                  <button
-                    key={group}
-                    type="button"
-                    onClick={() => toggleGroupCollapse(group)}
-                    className={cn(
-                      'rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors',
-                      collapsed
-                        ? 'border-dashed border-border bg-muted/40 text-muted-foreground line-through'
-                        : 'border-border bg-background text-foreground hover:border-primary/40'
-                    )}
-                    title={collapsed ? `Expand ${group}` : `Collapse ${group}`}
-                  >
-                    {group}
-                  </button>
-                );
-              })}
-            </div>
-          )}
         </div>
 
         {/* 10 Category Hide / Show Filter Strip */}
@@ -1053,13 +981,33 @@ function ArchitectureWorkspace() {
             </div>
           ) : rfNodes.length === 0 ? (
             <div className="p-10">
-              <EmptyState
-                icon={<Network className="size-5" />}
-                title="No visible architecture nodes"
-                description="All categories or groups are currently filtered out."
-                actionLabel="Reset Filters"
-                onAction={handleResetLayout}
-              />
+              {(activeViewPayload?.nodes.length ?? 0) === 0 ? (
+                <EmptyState
+                  icon={<Network className="size-5" />}
+                  title="No architecture nodes in this view"
+                  description={
+                    viewMode === 'system'
+                      ? 'Analyze or rebuild the repository to synthesize its architecture graph.'
+                      : 'This architectural layer has no mapped modules for the current repository.'
+                  }
+                  actionLabel={viewMode === 'system' ? 'Rebuild Graph' : 'View System Overview'}
+                  onAction={() => {
+                    if (viewMode === 'system') {
+                      refreshMutation.mutate();
+                    } else {
+                      handleViewChange('system');
+                    }
+                  }}
+                />
+              ) : (
+                <EmptyState
+                  icon={<Network className="size-5" />}
+                  title="No visible architecture nodes"
+                  description="All categories or groups are currently filtered out."
+                  actionLabel="Reset Filters"
+                  onAction={handleResetLayout}
+                />
+              )}
             </div>
           ) : (
             <ReactFlow
@@ -1307,9 +1255,10 @@ function ArchitectureWorkspace() {
 }
 
 export function ArchitecturePage() {
+  const { id = 'repo-cloud-gateway' } = useParams<{ id: string }>();
   return (
     <ReactFlowProvider>
-      <ArchitectureWorkspace />
+      <ArchitectureWorkspace key={id} />
     </ReactFlowProvider>
   );
 }

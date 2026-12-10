@@ -72,7 +72,7 @@ class StorageCleanupTask(Base, TimestampMixin):
     )
     user_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
     repository_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
-    object_key: Mapped[str] = mapped_column(String(500), nullable=False)
+    object_key: Mapped[str] = mapped_column(String(500), nullable=False, index=True)
     resource_type: Mapped[str] = mapped_column(String(50), default="snapshot", nullable=False)
     status: Mapped[str] = mapped_column(String(30), default="pending", nullable=False, index=True)
     attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

@@ -232,39 +232,175 @@ class DiscoveryService:
         return discovered_entities, file_count, folder_count, total_bytes
 
     @classmethod
-    def build_tree_from_files(cls, files: List[RepositoryFile]) -> List[RepositoryFileNode]:
+    def _sort_tree_nodes(cls, nodes: List[RepositoryFileNode]) -> None:
+        nodes.sort(key=lambda n: (0 if n.type == "folder" else 1, n.name.lower(), n.path))
+        for node in nodes:
+            if node.type == "folder" and node.children:
+                cls._sort_tree_nodes(node.children)
+
+    @classmethod
+    def build_tree_from_files(
+        cls,
+        files: List[RepositoryFile],
+        folder_paths_with_children: Optional[Set[str]] = None,
+    ) -> List[RepositoryFileNode]:
         """Converts flat list of RepositoryFile records into hierarchical RepositoryFileNode tree."""
-        # Map path to node
         node_map: Dict[str, RepositoryFileNode] = {}
         root_nodes: List[RepositoryFileNode] = []
 
-        # Sort files by path depth
-        sorted_files = sorted(files, key=lambda f: f.path)
+        def _ensure_folder(folder_path: str) -> RepositoryFileNode:
+            existing = node_map.get(folder_path)
+            if existing is not None:
+                if existing.children is None:
+                    existing.children = []
+                return existing
+
+            parts = folder_path.split("/")
+            folder_name = parts[-1]
+            synthetic = RepositoryFileNode(
+                id=f"dir:{folder_path}",
+                name=folder_name,
+                path=folder_path,
+                type="folder",
+                language=None,
+                size_bytes=0,
+                is_binary=False,
+                has_children=False,
+                children=[],
+            )
+            node_map[folder_path] = synthetic
+            if len(parts) > 1:
+                parent = _ensure_folder("/".join(parts[:-1]))
+                assert parent.children is not None
+                parent.children.append(synthetic)
+                parent.has_children = True
+            else:
+                root_nodes.append(synthetic)
+            return synthetic
+
+        # Sort folders before files and by path so explicit folder records are registered first
+        sorted_files = sorted(
+            files,
+            key=lambda f: (0 if f.file_type == "folder" else 1, f.path),
+        )
 
         for f in sorted_files:
+            norm_path = (f.path or "").replace("\\", "/").strip("/")
+            if not norm_path:
+                continue
+
+            existing = node_map.get(norm_path)
+            if existing is not None:
+                # Replace synthetic folder metadata if explicit folder record arrives
+                if f.file_type == "folder":
+                    existing.id = f.id
+                    existing.name = f.name
+                    if folder_paths_with_children and norm_path in folder_paths_with_children:
+                        existing.has_children = True
+                continue
+
+            is_folder = f.file_type == "folder"
             node = RepositoryFileNode(
                 id=f.id,
                 name=f.name,
-                path=f.path,
+                path=norm_path,
                 type=f.file_type,
                 language=f.language,
                 size_bytes=f.size_bytes,
                 is_binary=f.is_binary,
-                children=[] if f.file_type == "folder" else None,
+                has_children=(
+                    bool(folder_paths_with_children and norm_path in folder_paths_with_children)
+                    if is_folder
+                    else False
+                ),
+                children=[] if is_folder else None,
             )
-            node_map[f.path] = node
+            node_map[norm_path] = node
 
-            # Check if has parent
-            parts = f.path.split("/")
+            parts = norm_path.split("/")
             if len(parts) > 1:
                 parent_path = "/".join(parts[:-1])
-                parent_node = node_map.get(parent_path)
-                if parent_node and parent_node.children is not None:
-                    parent_node.children.append(node)
-                else:
-                    root_nodes.append(node)
+                parent_node = _ensure_folder(parent_path)
+                assert parent_node.children is not None
+                parent_node.children.append(node)
+                parent_node.has_children = True
             else:
                 root_nodes.append(node)
 
+        cls._sort_tree_nodes(root_nodes)
         return root_nodes
+
+    @classmethod
+    def build_children_from_files(
+        cls,
+        files: List[RepositoryFile],
+        parent_path: str = "",
+    ) -> List[RepositoryFileNode]:
+        """Returns direct child nodes of parent_path with accurate has_children flags."""
+        norm_parent = (parent_path or "").replace("\\", "/").strip("/")
+        prefix = f"{norm_parent}/" if norm_parent else ""
+
+        children_map: Dict[str, RepositoryFileNode] = {}
+        folders_with_descendants: Set[str] = set()
+
+        for f in files:
+            norm_path = (f.path or "").replace("\\", "/").strip("/")
+            if not norm_path:
+                continue
+            if prefix:
+                if not norm_path.startswith(prefix):
+                    continue
+                rel = norm_path[len(prefix) :]
+            else:
+                rel = norm_path
+
+            if not rel:
+                continue
+
+            parts = rel.split("/")
+            direct_name = parts[0]
+            direct_path = f"{prefix}{direct_name}"
+
+            if len(parts) > 1:
+                folders_with_descendants.add(direct_path)
+                if direct_path not in children_map:
+                    children_map[direct_path] = RepositoryFileNode(
+                        id=f"dir:{direct_path}",
+                        name=direct_name,
+                        path=direct_path,
+                        type="folder",
+                        language=None,
+                        size_bytes=0,
+                        is_binary=False,
+                        has_children=True,
+                        children=None,
+                    )
+                else:
+                    children_map[direct_path].has_children = True
+            else:
+                is_folder = f.file_type == "folder"
+                existing = children_map.get(direct_path)
+                if existing is not None and is_folder:
+                    existing.id = f.id
+                    existing.name = f.name
+                elif existing is None:
+                    children_map[direct_path] = RepositoryFileNode(
+                        id=f.id,
+                        name=f.name,
+                        path=direct_path,
+                        type=f.file_type,
+                        language=f.language,
+                        size_bytes=f.size_bytes,
+                        is_binary=f.is_binary,
+                        has_children=is_folder and (direct_path in folders_with_descendants),
+                        children=None,
+                    )
+
+        for folder_path in folders_with_descendants:
+            if folder_path in children_map:
+                children_map[folder_path].has_children = True
+
+        result = list(children_map.values())
+        cls._sort_tree_nodes(result)
+        return result
 

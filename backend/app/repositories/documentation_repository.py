@@ -207,12 +207,12 @@ class DocumentationRepository:
         doc_types: Optional[List[str]] = None,
     ) -> List[RepositoryDocument]:
         """
-        Transitions approved documents to 'stale' status when a repository update occurs,
-        identifying outdated documentation without destructively overwriting approved content.
+        Transitions approved or draft documents to 'stale' status when a repository update or
+        re-analysis occurs, identifying outdated documentation without overwriting content.
         """
         query = select(RepositoryDocument).where(
             RepositoryDocument.repository_id == repository_id,
-            RepositoryDocument.status == "approved",
+            RepositoryDocument.status.in_(("approved", "draft")),
         )
         if doc_types:
             query = query.where(RepositoryDocument.doc_type.in_(doc_types))

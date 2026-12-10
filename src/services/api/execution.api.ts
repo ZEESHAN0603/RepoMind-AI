@@ -35,6 +35,11 @@ export class ApiExecutionService implements ExecutionService {
       repositoryName: data.repositoryName || 'Repository',
       traces: data.traces || [],
       functions: data.functions || [],
+      analyzedAt: data.analyzedAt ?? null,
+      commitSha: data.commitSha ?? null,
+      isStale: Boolean(data.isStale),
+      isTruncated: Boolean(data.isTruncated),
+      snapshotContext: data.snapshotContext || 'latest',
     };
   }
 

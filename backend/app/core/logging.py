@@ -16,6 +16,17 @@ service_ctx: contextvars.ContextVar[str] = contextvars.ContextVar("service", def
 _REDACTED = "[REDACTED]"
 
 _REDACTION_PATTERNS = [
+    # PEM private-key blocks (multiline or single-line, complete or truncated)
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+        ),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
+    (
+        re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*"),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
     # Bearer / Basic Authorization headers
     (re.compile(r"(?i)(authorization\s*[:=]\s*['\"]?)(bearer\s+|basic\s+)?([^\s'\",;]+)"), r"\1\2[REDACTED]"),
     (re.compile(r"(?i)\b(bearer\s+)([A-Za-z0-9._\-+/=]{8,})"), r"\1[REDACTED]"),
@@ -34,7 +45,9 @@ _REDACTION_PATTERNS = [
         re.compile(
             r"(?i)(['\"]?(?:password|passwd|secret|jwt_secret|api_key|apikey|access_token|refresh_token|"
             r"client_secret|private_key|application_key|b2_application_key|b2_key_id|encryption_key|"
-            r"github_token_encryption_key|webhook_secret|service_role_key|anon_key|database_url)['\"]?"
+            r"github_token_encryption_key|webhook_secret|service_role_key|anon_key|database_url|"
+            r"ops_health_token|ops_token|health_token|internal_token|admin_token|bearer_token|"
+            r"session_token|csrf_token|signing_key|master_key)['\"]?"
             r"\s*[:=]\s*['\"]?)([^\s'\",}\]]+)"
         ),
         r"\1[REDACTED]",
@@ -43,12 +56,20 @@ _REDACTION_PATTERNS = [
 
 
 def redact_sensitive_text(value: Any) -> str:
-    """Redacts credentials, tokens, URLs with passwords, and secrets from log text and exceptions."""
+    """Redacts credentials, PEM private keys, tokens, URLs with passwords, and secrets from log text."""
     text = str(value) if value is not None else ""
     if not text:
         return ""
     for pattern, replacement in _REDACTION_PATTERNS:
         text = pattern.sub(replacement, text)
+    try:
+        from app.core.config import settings
+
+        ops_token = (getattr(settings, "OPS_HEALTH_TOKEN", "") or "").strip()
+        if len(ops_token) >= 8 and ops_token in text:
+            text = text.replace(ops_token, _REDACTED)
+    except Exception:
+        pass
     return text
 
 

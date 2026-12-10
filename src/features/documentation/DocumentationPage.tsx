@@ -45,6 +45,11 @@ import {
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
+import {
+  getDocumentationEmptyState,
+  isDocumentStale,
+  resolveDocumentsForRepo,
+} from '@/features/documentation/documentationUtils';
 import { cn } from '@/lib/utils';
 import { apiDocumentationService } from '@/services/api/documentation.api';
 import { documentationService } from '@/services';
@@ -106,7 +111,7 @@ const DOC_METAS: DocMetadata[] = [
   },
 ];
 
-export function DocumentationPage() {
+function DocumentationWorkspace() {
   const { id = 'repo-cloud-gateway' } = useParams<{ id: string }>();
   const queryClient = useQueryClient();
 
@@ -141,12 +146,16 @@ export function DocumentationPage() {
     queryFn: () => documentationService.getDocuments(id),
   });
 
+  const scopedDocs = resolveDocumentsForRepo(docsQuery.data, id);
   const activeDoc =
-    docsQuery.data?.find((doc) => doc.type === selectedType) ?? null;
+    scopedDocs.find((doc) => doc.type === selectedType) ?? null;
 
   useEffect(() => {
     if (activeDoc) {
       setDraftContent(activeDoc.content);
+      setIsDirty(false);
+    } else {
+      setDraftContent('');
       setIsDirty(false);
     }
   }, [activeDoc]);
@@ -504,9 +513,10 @@ export function DocumentationPage() {
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5">
               {DOC_METAS.map((meta) => {
-                const doc = docsQuery.data?.find((d) => d.type === meta.type);
+                const doc = scopedDocs.find((d) => d.type === meta.type);
                 const active = (doc?.type || meta.type) === selectedType;
                 const IconComponent = meta.icon;
+                const stale = isDocumentStale(doc);
 
                 return (
                   <button
@@ -531,10 +541,12 @@ export function DocumentationPage() {
                             'rounded-full px-1.5 py-0.5 text-[10px] font-medium uppercase shrink-0',
                             doc.status === 'approved'
                               ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                              : 'bg-muted text-muted-foreground'
+                              : stale
+                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                : 'bg-muted text-muted-foreground'
                           )}
                         >
-                          {doc.status}
+                          {stale ? 'outdated' : doc.status}
                         </span>
                       )}
                     </div>
@@ -556,34 +568,32 @@ export function DocumentationPage() {
             </div>
           ) : !activeDoc ? (
             <div className="flex flex-1 items-center justify-center p-8">
-              <EmptyState
-                icon={<BookOpen className="size-6" />}
-                title={
-                  (docsQuery.data?.length ?? 0) === 0
-                    ? 'No documentation generated yet'
-                    : `Section "${DOC_METAS.find((m) => m.type === selectedType)?.label ?? selectedType}" not generated yet`
-                }
-                description={
-                  (docsQuery.data?.length ?? 0) === 0
-                    ? 'Generate evidence-grounded technical documentation from your indexed codebase.'
-                    : 'Generate this documentation section from the repository analysis.'
-                }
-                actionLabel={
+              {(() => {
+                const sectionLabel =
+                  DOC_METAS.find((m) => m.type === selectedType)?.label ?? selectedType;
+                const empty = getDocumentationEmptyState(
+                  scopedDocs,
+                  selectedType,
+                  sectionLabel,
                   generateAllMutation.isPending || regenerateMutation.isPending
-                    ? 'Generating...'
-                    : (docsQuery.data?.length ?? 0) === 0
-                      ? 'Generate All Documentation'
-                      : 'Generate Section'
-                }
-                onAction={() => {
-                  if (isMutating) return;
-                  if ((docsQuery.data?.length ?? 0) === 0) {
-                    generateAllMutation.mutate();
-                  } else {
-                    regenerateMutation.mutate();
-                  }
-                }}
-              />
+                );
+                return (
+                  <EmptyState
+                    icon={<BookOpen className="size-6" />}
+                    title={empty.title}
+                    description={empty.description}
+                    actionLabel={empty.actionLabel}
+                    onAction={() => {
+                      if (isMutating) return;
+                      if (empty.isRepoEmpty) {
+                        generateAllMutation.mutate();
+                      } else {
+                        regenerateMutation.mutate();
+                      }
+                    }}
+                  />
+                );
+              })()}
             </div>
           ) : (
             <>
@@ -601,6 +611,12 @@ export function DocumentationPage() {
                     <Badge variant="secondary" className="gap-1 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px]">
                       <ShieldCheck className="size-3" />
                       Approved
+                    </Badge>
+                  )}
+                  {isDocumentStale(activeDoc) && (
+                    <Badge variant="secondary" className="gap-1 bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px]">
+                      <AlertTriangle className="size-3" />
+                      Outdated
                     </Badge>
                   )}
                   {isDirty && (
@@ -680,6 +696,26 @@ export function DocumentationPage() {
                   </div>
                 </div>
               </div>
+
+              {/* Stale Documentation Warning Banner */}
+              {isDocumentStale(activeDoc) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-800 dark:text-amber-200">
+                  <span className="flex items-center gap-2">
+                    <AlertTriangle className="size-3.5 shrink-0" />
+                    Repository source or configuration files changed since this section was generated.
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={handleRegenerateClick}
+                    disabled={isMutating}
+                    className="h-6 border-amber-500/40 text-[11px]"
+                  >
+                    Regenerate Section
+                  </Button>
+                </div>
+              )}
 
               {/* Source Evidence Collapsible Drawer */}
               {showEvidence && (
@@ -822,4 +858,9 @@ export function DocumentationPage() {
       />
     </div>
   );
+}
+
+export function DocumentationPage() {
+  const { id = 'repo-cloud-gateway' } = useParams<{ id: string }>();
+  return <DocumentationWorkspace key={id} />;
 }

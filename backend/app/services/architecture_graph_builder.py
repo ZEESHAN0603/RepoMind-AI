@@ -114,9 +114,13 @@ class ArchitectureGraphBuilder:
         raw_nodes: Dict[str, Dict[str, Any]] = {}
         raw_edges: Dict[str, Dict[str, Any]] = {}
 
-        # 1. Generate nodes for all source files
-        for f in self.files:
+        # 1. Generate nodes for all source files (sorted deterministically by normalized path)
+        seen_paths: Set[str] = set()
+        for f in sorted(self.files, key=lambda item: item.path.replace("\\", "/")):
             file_path = f.path.replace("\\", "/")
+            if file_path in seen_paths:
+                continue
+            seen_paths.add(file_path)
             node_id = f"node:{file_path}"
 
             file_symbols = self.symbols_by_file.get(f.id, [])
@@ -183,7 +187,7 @@ class ArchitectureGraphBuilder:
                 elif is_ext:
                     # Capture prominent third-party packages as external nodes
                     pkg = imp.source_module.split("/")[0].split(".")[0].lstrip("@")
-                    if pkg in self.PROMINENT_EXTERNAL_PACKAGES:
+                    if pkg and pkg in self.PROMINENT_EXTERNAL_PACKAGES:
                         ext_id = f"ext:{pkg}"
                         if ext_id not in external_nodes:
                             external_nodes[ext_id] = {
@@ -217,8 +221,9 @@ class ArchitectureGraphBuilder:
         # 4. Assign 2D Layered Coordinates (ordered by connectivity within each layer)
         self._calculate_layered_positions(raw_nodes, raw_edges)
 
-        nodes_list = list(raw_nodes.values())
-        edges_list = list(raw_edges.values())
+        nodes_list, edges_list = self._sanitize_nodes_and_edges(
+            list(raw_nodes.values()), list(raw_edges.values())
+        )
 
         # 5. Build View Mode Slices
         views = self._generate_view_slices(nodes_list, edges_list)
@@ -229,6 +234,42 @@ class ArchitectureGraphBuilder:
             "edges": edges_list,
             "views": views,
         }
+
+    @staticmethod
+    def _sanitize_nodes_and_edges(
+        nodes: List[Dict[str, Any]],
+        edges: List[Dict[str, Any]],
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Deduplicates nodes/edges by ID and strips self-loops or dangling edges."""
+        unique_nodes: List[Dict[str, Any]] = []
+        valid_node_ids: Set[str] = set()
+        for node in nodes:
+            node_id = node.get("id")
+            if not node_id or node_id in valid_node_ids:
+                continue
+            valid_node_ids.add(node_id)
+            unique_nodes.append(node)
+
+        unique_edges: List[Dict[str, Any]] = []
+        seen_edge_ids: Set[str] = set()
+        for edge in edges:
+            edge_id = edge.get("id")
+            src = edge.get("source")
+            tgt = edge.get("target")
+            if (
+                not edge_id
+                or edge_id in seen_edge_ids
+                or not src
+                or not tgt
+                or src == tgt
+                or src not in valid_node_ids
+                or tgt not in valid_node_ids
+            ):
+                continue
+            seen_edge_ids.add(edge_id)
+            unique_edges.append(edge)
+
+        return unique_nodes, unique_edges
 
     def _link_frontend_api_calls(
         self,

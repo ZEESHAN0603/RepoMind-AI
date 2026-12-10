@@ -38,7 +38,9 @@ class ArchitectureService:
         files = list(files_res.scalars().all())
 
         if not files:
-            # Empty repository fallback
+            # Clear any stale cached snapshot when repository has no indexed files
+            await arch_repo.delete_snapshot_by_repo(repository_id)
+            await session.commit()
             return {
                 "repositoryId": repository_id,
                 "nodes": [],

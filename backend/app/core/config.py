@@ -1,6 +1,8 @@
 import ipaddress
 import json
+import os
 from typing import List, Union
+from urllib.parse import urlparse
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -57,6 +59,12 @@ class Settings(BaseSettings):
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
+    ALLOWED_HOSTS: Union[List[str], str] = [
+        "localhost",
+        "127.0.0.1",
+        "test",
+        "testserver",
+    ]
 
     # Database Configuration (Supabase Managed PostgreSQL)
     # Uses asyncpg for Supabase PostgreSQL
@@ -70,7 +78,6 @@ class Settings(BaseSettings):
     # Supabase Specific Configuration
     SUPABASE_URL: str = ""
     SUPABASE_ANON_KEY: str = ""
-    SUPABASE_SERVICE_ROLE_KEY: str = ""
 
     # Security & Authentication (JWT)
     JWT_SECRET: str = DEFAULT_DEV_JWT_SECRET
@@ -244,6 +251,53 @@ class Settings(BaseSettings):
         elif isinstance(v, list):
             return v
         return []
+
+    @field_validator("ALLOWED_HOSTS", mode="before")
+    @classmethod
+    def parse_allowed_hosts(cls, v: Union[str, List[str]]) -> List[str]:
+        if isinstance(v, str):
+            raw = v.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                try:
+                    items = json.loads(raw)
+                except Exception as exc:
+                    raise ValueError(f"Invalid ALLOWED_HOSTS JSON list: {exc}") from exc
+            else:
+                items = [i.strip() for i in raw.split(",") if i.strip()]
+        elif isinstance(v, list):
+            items = [str(i).strip() for i in v if str(i).strip()]
+        else:
+            items = []
+
+        cleaned: List[str] = []
+        for item in items:
+            host = item.strip()
+            if "://" in host:
+                parsed = urlparse(host)
+                host = parsed.hostname or ""
+            if host and host not in cleaned:
+                cleaned.append(host)
+        return cleaned
+
+    @property
+    def effective_allowed_hosts(self) -> List[str]:
+        """Returns configured allowed hosts, plus non-local BACKEND_URL or RENDER_EXTERNAL_HOSTNAME."""
+        hosts = list(self.ALLOWED_HOSTS) if isinstance(self.ALLOWED_HOSTS, list) else self.parse_allowed_hosts(self.ALLOWED_HOSTS)
+        backend_host = urlparse((self.BACKEND_URL or "").strip()).hostname
+        if backend_host and backend_host not in {"localhost", "127.0.0.1"} and backend_host not in hosts:
+            hosts.append(backend_host)
+        render_host = (os.environ.get("RENDER_EXTERNAL_HOSTNAME") or "").strip()
+        if render_host and render_host not in hosts:
+            hosts.append(render_host)
+        return hosts
+
+    @property
+    def api_docs_enabled(self) -> bool:
+        """Disables Swagger/ReDoc/OpenAPI schema when APP_ENV=production and DEBUG=false."""
+        is_prod = (self.APP_ENV or "").strip().lower() == "production"
+        return not (is_prod and not self.DEBUG)
 
     @field_validator("TRUSTED_PROXY_IPS", mode="before")
     @classmethod

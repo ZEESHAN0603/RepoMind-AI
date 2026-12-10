@@ -126,6 +126,7 @@ class RepositoryFileNode(BaseModel):
     language: Optional[str] = None
     size_bytes: int = 0
     is_binary: bool = False
+    has_children: bool = False
     children: Optional[List["RepositoryFileNode"]] = None
 
     model_config = ConfigDict(from_attributes=True)

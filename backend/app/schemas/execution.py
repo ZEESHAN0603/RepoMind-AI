@@ -4,6 +4,12 @@ from pydantic import BaseModel, Field
 
 class ExecutionFlowStepSchema(BaseModel):
     stepOrder: int
+    nodeId: Optional[str] = None
+    functionName: Optional[str] = None
+    moduleName: Optional[str] = None
+    nodeType: str = "function"
+    filePath: Optional[str] = None
+    lineNumber: Optional[int] = None
     caller: str
     callee: str
     dataPassed: str = ""
@@ -73,6 +79,8 @@ class ExecutionEntryGraphSchema(BaseModel):
     flow: ExecutionFlowSchema
     nodes: List[ExecutionGraphNodeSchema] = Field(default_factory=list)
     edges: List[ExecutionGraphEdgeSchema] = Field(default_factory=list)
+    isTruncated: bool = False
+    truncationReason: Optional[str] = None
 
 
 class ExecutionWorkspaceResponse(BaseModel):
@@ -80,6 +88,11 @@ class ExecutionWorkspaceResponse(BaseModel):
     repositoryName: str
     functions: List[ExecutionFunctionSymbolSchema] = Field(default_factory=list)
     traces: List[ExecutionEntryGraphSchema] = Field(default_factory=list)
+    analyzedAt: Optional[str] = None
+    commitSha: Optional[str] = None
+    isStale: bool = False
+    isTruncated: bool = False
+    snapshotContext: str = "latest"
 
 
 class ExecutionAnalysisSummaryResponse(BaseModel):

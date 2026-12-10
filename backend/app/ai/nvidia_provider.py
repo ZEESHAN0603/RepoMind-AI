@@ -1,6 +1,7 @@
 import asyncio
 import math
 import time
+import weakref
 from typing import Any, Dict, List, Optional
 import httpx
 
@@ -48,6 +49,7 @@ class NvidiaProvider(BaseLLMProvider):
         connect_timeout_seconds: Optional[float] = None,
         max_retries: Optional[int] = None,
         retry_backoff_seconds: Optional[float] = None,
+        max_concurrency: int = 8,
     ) -> None:
         self._api_key = (api_key if api_key is not None else settings.NVIDIA_API_KEY).strip()
         self._base_url = (base_url or settings.effective_nvidia_base_url).rstrip("/")
@@ -72,6 +74,10 @@ class NvidiaProvider(BaseLLMProvider):
             retry_backoff_seconds
             if retry_backoff_seconds is not None
             else settings.NVIDIA_RETRY_BACKOFF_SECONDS
+        )
+        self._max_concurrency = max(1, max_concurrency)
+        self._loop_semaphores: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = (
+            weakref.WeakKeyDictionary()
         )
 
         headers: Dict[str, str] = {
@@ -104,8 +110,18 @@ class NvidiaProvider(BaseLLMProvider):
             return self._explicit_rerank_url
         return f"https://ai.api.nvidia.com/v1/retrieval/{target_model}/reranking"
 
+    def _get_semaphore(self) -> asyncio.Semaphore:
+        """Returns an event-loop-scoped semaphore to bound concurrent NVIDIA NIM calls."""
+        loop = asyncio.get_running_loop()
+        sem = self._loop_semaphores.get(loop)
+        if sem is None:
+            sem = asyncio.Semaphore(self._max_concurrency)
+            self._loop_semaphores[loop] = sem
+        return sem
+
     async def close(self) -> None:
-        await self._client.aclose()
+        if not self._client.is_closed:
+            await self._client.aclose()
 
     def _require_api_key(self) -> None:
         if not self._api_key:
@@ -218,14 +234,15 @@ class NvidiaProvider(BaseLLMProvider):
 
         for attempt in range(self._max_retries + 1):
             try:
-                resp = await self._client.post(url, json=payload)
+                async with self._get_semaphore():
+                    resp = await self._client.post(url, json=payload)
             except httpx.ConnectTimeout as ct:
                 last_error = ProviderTimeoutError(
                     f"NVIDIA {operation} connection timed out after {self._connect_timeout_seconds}s.",
                     provider=self.provider_name,
                 )
                 cause = ct
-            except httpx.ReadTimeout as rt:
+            except (httpx.ReadTimeout, httpx.TimeoutException) as rt:
                 last_error = ProviderTimeoutError(
                     f"NVIDIA {operation} request timed out after {self._timeout_seconds}s.",
                     provider=self.provider_name,

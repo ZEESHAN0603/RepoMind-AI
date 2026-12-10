@@ -18,8 +18,6 @@ services:
         sync: false
       - key: SUPABASE_URL
         sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
       - key: JWT_SECRET
         generateValue: true
       - key: JWT_ALGORITHM
@@ -30,6 +28,8 @@ services:
         value: "7"
       - key: ALLOWED_ORIGINS
         value: '["https://repomind-ai-beta.vercel.app","https://repomind.vercel.app","http://localhost:5173","http://localhost:3000"]'
+      - key: ALLOWED_HOSTS
+        sync: false
       - key: NVIDIA_API_KEY
         sync: false
       - key: NVIDIA_BASE_URL

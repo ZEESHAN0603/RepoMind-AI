@@ -279,7 +279,12 @@ class ExecutionFlowService:
             entry_points=entry_points_to_save,
             workspace_path=workspace_path if workspace_path.exists() else None,
         )
+        analyzed_at_iso = datetime.now(timezone.utc).isoformat()
         workspace_payload = builder.build_workspace()
+        workspace_payload["analyzedAt"] = analyzed_at_iso
+        workspace_payload["commitSha"] = repo.current_commit_sha
+        workspace_payload["isStale"] = False
+        workspace_payload["snapshotContext"] = "latest"
 
         await exec_repo.save_or_update_snapshot(
             repository_id=repository_id,
@@ -294,8 +299,29 @@ class ExecutionFlowService:
             "calls_extracted": len(calls_to_save),
             "entry_points_detected": len(entry_points_to_save),
             "traces_generated": len(workspace_payload.get("traces", [])),
-            "analyzed_at": datetime.now(timezone.utc).isoformat(),
+            "analyzed_at": analyzed_at_iso,
         }
+
+    @staticmethod
+    def _is_snapshot_stale(repo: Repository, snap: ExecutionSnapshot, payload: Dict[str, Any]) -> bool:
+        if payload.get("schemaVersion", 1) < ExecutionFlowGraphBuilder.WORKSPACE_SCHEMA_VERSION:
+            return True
+        if repo.current_commit_sha and payload.get("commitSha") != repo.current_commit_sha:
+            return True
+        if repo.last_analyzed_at and snap.analyzed_at:
+            repo_ts = (
+                repo.last_analyzed_at.replace(tzinfo=timezone.utc)
+                if repo.last_analyzed_at.tzinfo is None
+                else repo.last_analyzed_at.astimezone(timezone.utc)
+            )
+            snap_ts = (
+                snap.analyzed_at.replace(tzinfo=timezone.utc)
+                if snap.analyzed_at.tzinfo is None
+                else snap.analyzed_at.astimezone(timezone.utc)
+            )
+            if repo_ts > snap_ts:
+                return True
+        return False
 
     async def get_or_build_workspace(
         self,
@@ -304,7 +330,7 @@ class ExecutionFlowService:
         user_id: str,
         force_refresh: bool = False,
     ) -> Dict[str, Any]:
-        """Returns the ExecutionTraceWorkspace, utilizing cached snapshot when available."""
+        """Returns the ExecutionTraceWorkspace, utilizing cached snapshot when fresh and available."""
         exec_repo = ExecutionRepository(session)
         repo_repo = RepositoryRepository(session)
 
@@ -316,21 +342,43 @@ class ExecutionFlowService:
             snap = await exec_repo.get_snapshot_by_repo(repository_id)
             if snap:
                 try:
-                    return json.loads(snap.workspace_data_json)
+                    payload = json.loads(snap.workspace_data_json)
+                    if not self._is_snapshot_stale(repo, snap, payload):
+                        payload.setdefault(
+                            "analyzedAt",
+                            snap.analyzed_at.isoformat() if snap.analyzed_at else None,
+                        )
+                        payload.setdefault("commitSha", repo.current_commit_sha)
+                        payload["isStale"] = False
+                        payload.setdefault("snapshotContext", "latest")
+                        return payload
                 except Exception:
                     pass
 
-        # Trigger analysis if no snapshot exists
-        res = await self.analyze_execution_flows(session, repository_id, user_id)
+        # Trigger analysis if no snapshot exists or cached snapshot is stale
+        await self.analyze_execution_flows(session, repository_id, user_id)
         snap = await exec_repo.get_snapshot_by_repo(repository_id)
         if snap:
-            return json.loads(snap.workspace_data_json)
+            payload = json.loads(snap.workspace_data_json)
+            payload.setdefault(
+                "analyzedAt",
+                snap.analyzed_at.isoformat() if snap.analyzed_at else None,
+            )
+            payload.setdefault("commitSha", repo.current_commit_sha)
+            payload["isStale"] = False
+            payload.setdefault("snapshotContext", "latest")
+            return payload
 
         return {
             "repositoryId": repository_id,
             "repositoryName": repo.name,
             "functions": [],
             "traces": [],
+            "analyzedAt": None,
+            "commitSha": repo.current_commit_sha,
+            "isStale": False,
+            "isTruncated": False,
+            "snapshotContext": "latest",
         }
 
     async def list_entry_points(

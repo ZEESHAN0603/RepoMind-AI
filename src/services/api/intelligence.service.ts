@@ -18,11 +18,27 @@ import type {
   UpdateRunDetail,
 } from '@/types';
 
+export interface FileTreeOptions {
+  maxDepth?: number;
+  parentPath?: string;
+  search?: string;
+  signal?: AbortSignal;
+}
+
+export interface FileIntelligenceOptions {
+  snapshotId?: string | null;
+  signal?: AbortSignal;
+}
+
 export interface ExplorerService {
-  getFileTree(repositoryId: string, maxDepth?: number): Promise<RepositoryFileNode[]>;
+  getFileTree(
+    repositoryId: string,
+    maxDepthOrOptions?: number | FileTreeOptions
+  ): Promise<RepositoryFileNode[]>;
   getFileIntelligence(
     repositoryId: string,
-    filePath: string
+    filePath: string,
+    options?: FileIntelligenceOptions
   ): Promise<FileIntelligence>;
 }
 

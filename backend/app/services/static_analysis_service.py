@@ -205,6 +205,17 @@ class StaticAnalysisService:
         if endpoints_to_save:
             await ci_repo.save_endpoints_batch(endpoints_to_save)
 
+        # Invalidate cached execution & architecture snapshots so stale graphs are not served after reanalysis
+        from app.repositories.architecture_repository import ArchitectureRepository
+        from app.repositories.documentation_repository import DocumentationRepository
+        from app.repositories.execution_repository import ExecutionRepository
+        await ExecutionRepository(session).delete_snapshot_by_repo(repository_id)
+        await ArchitectureRepository(session).delete_snapshot_by_repo(repository_id)
+        await DocumentationRepository(session).mark_documents_as_stale(
+            repository_id,
+            ["readme", "architecture", "api", "execution_flow", "dependencies", "code_reference"],
+        )
+
         # Update repository timestamp
         repo.last_analyzed_at = datetime.now(timezone.utc)
         await repo_repo.update(repo)

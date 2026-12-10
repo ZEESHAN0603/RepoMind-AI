@@ -41,7 +41,7 @@ class RepositorySnapshot(Base, TimestampMixin):
     snapshot_tag: Mapped[str] = mapped_column(String(120), nullable=False)
     storage_provider: Mapped[str] = mapped_column(String(30), default="backblaze_b2", nullable=False)
     bucket_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    object_key: Mapped[str] = mapped_column(String(500), nullable=False)
+    object_key: Mapped[str] = mapped_column(String(500), nullable=False, index=True)
     checksum_sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     archive_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     source_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
